@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use wyrmvault_core::generator::{self, Letters};
 use wyrmvault_core::otp;
-use wyrmvault_core::{Access, Draft, Error, Extra, Strength, Vault, Zeroizing};
+use wyrmvault_core::{Access, Draft, Error, Extra, Strength, Vault};
 
 #[global_allocator]
 static WIPING: wyrmvault_core::Wiping = wyrmvault_core::Wiping;
@@ -394,7 +394,7 @@ fn locking_clears_the_memory() {
         v.save().unwrap();
         return;
     }
-    let mut v = Vault::open(&p, &Zeroizing::new(word(1)), None).unwrap();
+    let mut v = Vault::open(&p, &wyrmvault_core::Zeroizing::new(word(1)), None).unwrap();
     let id = v.items()[0].id;
     let mut x = v.draft(id).unwrap();
     x.title = "neu".into();
