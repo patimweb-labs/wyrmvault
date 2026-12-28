@@ -1,0 +1,286 @@
+//! The opened vault, shared with the threads that lock it. Locking must not
+//! wait for the window: behind a lock screen nothing is drawn.
+use super::*;
+use wyrmvault_core::{otp, Draft, Error, Extra, GroupLine, Item, Uuid, Vault};
+
+/// An entry being written. Without id it is a new one.
+pub struct Edit {
+    pub id: Option<Uuid>,
+    pub draft: Draft,
+    pub before: Draft,
+}
+/// Everything that has to be gone after locking.
+pub struct Open {
+    pub vault: Vault,
+    pub items: Vec<Item>,
+    pub groups: Vec<GroupLine>,
+    pub shown: Option<Shown>,
+    pub edit: Option<Edit>,
+    pub made: Zeroizing<String>,
+    pub search: String,
+    pub saving: bool,
+    pub trouble: Option<Error>,
+}
+/// The entry on the right.
+pub struct Shown {
+    pub id: Uuid,
+    pub draft: Draft,
+    pub extras: Vec<Extra>,
+    pub earlier: Vec<(String, Zeroizing<String>)>,
+    /// Names of what is not hidden at the moment.
+    pub bare: Vec<String>,
+}
+impl Open {
+    pub fn new(vault: Vault) -> Self {
+        let mut o = Self {
+            vault,
+            items: vec![],
+            groups: vec![],
+            shown: None,
+            edit: None,
+            made: Default::default(),
+            search: String::new(),
+            saving: false,
+            trouble: None,
+        };
+        o.read();
+        o
+    }
+    /// After every change.
+    pub fn read(&mut self) {
+        self.items = self.vault.items();
+        self.groups = self.vault.groups();
+        if let Some(id) = self.shown.as_ref().map(|s| s.id) {
+            self.show(id)
+        }
+    }
+    pub fn show(&mut self, id: Uuid) {
+        let get = || -> Result<Shown, Error> {
+            let when = |w: Option<_>| w.map(wyrmvault_core::when).unwrap_or_default();
+            let earlier = self.vault.earlier(id)?.into_iter();
+            Ok(Shown {
+                id,
+                draft: self.vault.draft(id)?,
+                extras: self.vault.extras(id)?,
+                earlier: earlier.map(|(w, p)| (when(w), p)).collect(),
+                bare: vec![],
+            })
+        };
+        self.shown = get().ok()
+    }
+    /// Takes over what is in the form.
+    pub fn finish_edit(&mut self) -> Result<(), Error> {
+        if let Some(e) = &mut self.edit {
+            e.draft.otp = otp::tidy(&e.draft.otp, &e.draft.title)?
+        }
+        self.store_edit()
+    }
+    /// When nobody can be asked any more.
+    fn rescue_edit(&mut self) {
+        if let Some(e) = &mut self.edit {
+            let was = e.before.otp.clone();
+            e.draft.otp = otp::tidy(&e.draft.otp, &e.draft.title).unwrap_or(was)
+        }
+        let _ = self.store_edit();
+    }
+    fn store_edit(&mut self) -> Result<(), Error> {
+        let Some(mut e) = self.edit.take() else {
+            return Ok(());
+        };
+        if e.draft == e.before {
+            return Ok(());
+        }
+        if e.draft.title.trim().is_empty() {
+            e.draft.title = t("Ohne Titel").into()
+        }
+        let id = match e.id {
+            Some(id) => self.vault.change(id, &e.draft).map(|_| id)?,
+            None => self.vault.add(&e.draft)?,
+        };
+        self.read();
+        self.show(id);
+        Ok(())
+    }
+}
+pub type Slot = Arc<Mutex<Option<Open>>>;
+/// What the thread that watches has to know.
+struct Idle {
+    last: Instant,
+    limit: Duration,
+}
+#[derive(Clone)]
+pub struct Safe {
+    pub slot: Slot,
+    idle: Arc<Mutex<Idle>>,
+    /// Messages for the window.
+    pub notes: Arc<Mutex<Vec<String>>>,
+    jobs: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    pub clip: Arc<Mutex<clip::Clip>>,
+    waker: Waker,
+}
+impl Safe {
+    pub fn new(waker: Waker) -> Self {
+        let s = Self {
+            slot: Default::default(),
+            idle: Arc::new(Mutex::new(Idle {
+                last: Instant::now(),
+                limit: Duration::from_secs(300),
+            })),
+            notes: Default::default(),
+            jobs: Default::default(),
+            clip: Arc::new(Mutex::new(clip::Clip::new())),
+            waker,
+        };
+        let me = s.clone();
+        watch::start(move |why| match why {
+            watch::Why::Away => {
+                me.lock();
+                me.clip.lock().unwrap().clear()
+            }
+            watch::Why::Look => {
+                let i = me.idle.lock().unwrap();
+                let over = i.last.elapsed() > i.limit;
+                drop(i);
+                if over {
+                    me.lock()
+                }
+            }
+        });
+        s
+    }
+    pub fn awake(&self) {
+        self.idle.lock().unwrap().last = Instant::now()
+    }
+    pub fn limit(&self, minutes: u32) {
+        self.idle.lock().unwrap().limit = Duration::from_secs(minutes as u64 * 60)
+    }
+    pub fn is_open(&self) -> bool {
+        self.slot.lock().unwrap().is_some()
+    }
+    pub fn put(&self, v: Vault) {
+        self.awake();
+        *self.slot.lock().unwrap() = Some(Open::new(v))
+    }
+    /// Gone at once. What is not in the file yet is written afterwards.
+    pub fn lock(&self) {
+        let taken = self.slot.lock().unwrap().take();
+        let Some(mut o) = taken else { return };
+        let ctx = self.waker.lock().unwrap().clone();
+        if let Some(ctx) = ctx {
+            // Text fields remember what was typed, for undoing.
+            ctx.data_mut(|d| d.remove_by_type::<text_edit::TextEditState>());
+            ctx.request_repaint();
+        }
+        // Better a half finished entry than a lost password.
+        o.rescue_edit();
+        if !o.vault.dirty() {
+            return;
+        }
+        let notes = self.notes.clone();
+        self.job(move || {
+            let Err(why) = o.vault.save() else { return };
+            let text = match o.vault.save_beside() {
+                Ok(p) => tf(
+                    "Dein Stand liegt jetzt daneben: {}",
+                    &[&p.file_name().unwrap_or_default().to_string_lossy()],
+                ),
+                Err(_) => t("Die letzte Änderung ist verloren.").into(),
+            };
+            let text = format!("{}. {text}", t(&why.to_string()));
+            notes.lock().unwrap().push(text.clone());
+            notify(t("WyrmVault konnte nicht speichern").into(), text);
+        });
+    }
+    fn job(&self, f: impl FnOnce() + Send + 'static) {
+        let mut all = self.jobs.lock().unwrap();
+        all.retain(|j| !j.is_finished());
+        all.push(std::thread::spawn(f));
+    }
+    /// In the background, `o` is what lies in the slot.
+    pub fn save(&self, o: &mut Open) {
+        if !o.vault.dirty() || o.saving {
+            return;
+        }
+        (o.saving, o.trouble) = (true, None);
+        let (v, me) = (o.vault.clone(), self.clone());
+        self.job(move || {
+            let done = v.save();
+            let mut slot = me.slot.lock().unwrap();
+            if let Some(o) = &mut *slot {
+                o.saving = false;
+                match done {
+                    // There may be more by now.
+                    Ok(()) => me.save(o),
+                    Err(e) => o.trouble = Some(e),
+                }
+            }
+            drop(slot);
+            wake(&me.waker);
+        });
+    }
+    /// Another program has written: takes its state, ours remains beside it.
+    pub fn take_theirs(&self, o: &mut Open) {
+        o.saving = true;
+        let (v, me) = (o.vault.clone(), self.clone());
+        self.job(move || {
+            let beside = match v.dirty() {
+                true => v.save_beside().map(Some),
+                false => Ok(None),
+            };
+            let new = beside.and_then(|b| Ok((b, v.reopen()?)));
+            let mut slot = me.slot.lock().unwrap();
+            if let Some(o) = &mut *slot {
+                match new {
+                    Ok((beside, new)) => {
+                        *o = Open::new(new);
+                        let text = match beside {
+                            Some(p) => tf(
+                                "Dein Stand liegt jetzt daneben: {}",
+                                &[&p.file_name().unwrap_or_default().to_string_lossy()],
+                            ),
+                            None => t("Tresor neu geladen").into(),
+                        };
+                        me.notes.lock().unwrap().push(text);
+                    }
+                    Err(e) => (o.saving, o.trouble) = (false, Some(e)),
+                }
+            }
+            drop(slot);
+            wake(&me.waker);
+        });
+    }
+    /// Whether another program has written, asked when the window comes back.
+    pub fn look(&self) {
+        let slot = self.slot.lock().unwrap();
+        let Some(o) = slot.as_ref().filter(|o| !o.saving) else {
+            return;
+        };
+        let (v, me) = (o.vault.clone(), self.clone());
+        self.job(move || {
+            if v.untouched() != Ok(false) {
+                return;
+            }
+            if let Some(o) = &mut *me.slot.lock().unwrap() {
+                // Nothing of ours is at stake, and nobody is writing.
+                match o.vault.dirty() || o.edit.is_some() || o.saving {
+                    true => o.trouble = Some(Error::Changed),
+                    false => me.take_theirs(o),
+                }
+            }
+            wake(&me.waker);
+        });
+    }
+    /// Before the window or the whole program ends.
+    pub fn finish(&self, all: bool) {
+        self.lock();
+        loop {
+            let Some(j) = self.jobs.lock().unwrap().pop() else {
+                break;
+            };
+            let _ = j.join();
+        }
+        if all {
+            self.clip.lock().unwrap().finish()
+        }
+    }
+}

@@ -3,9 +3,12 @@ use crate::guard;
 use keepass::config::{DatabaseVersion, KdfConfig};
 use keepass::{Database, DatabaseKey, db::DatabaseOpenError};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use zeroize::Zeroizing;
 
@@ -18,6 +21,8 @@ pub enum Error {
     TooMuch,
     Password,
     Unreadable,
+    /// The second factor is not there, such as a stick that is not plugged in.
+    KeyFile,
     Exists,
     ReadOnly,
     /// Somebody else has written the file since it was opened.
@@ -28,6 +33,8 @@ pub enum Error {
     Check,
     Library,
     Gone,
+    Otp,
+    Qr,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -37,6 +44,7 @@ impl std::fmt::Display for Error {
             Self::TooMuch => "Die Datei verlangt ungewöhnlich viel Speicher oder Rechenzeit",
             Self::Password => "Das Masterpasswort oder die Schlüsseldatei stimmt nicht",
             Self::Unreadable => "Die Datei lässt sich nicht lesen",
+            Self::KeyFile => "Die Schlüsseldatei ist nicht da. Steckt der Stick?",
             Self::Exists => "Diese Datei gibt es schon",
             Self::ReadOnly => "Dieser Tresor ist schreibgeschützt",
             Self::Changed => "Ein anderes Programm hat den Tresor geändert",
@@ -46,6 +54,8 @@ impl std::fmt::Display for Error {
                 "Die neue Datei ließ sich nicht prüfen. Die bisherige Datei ist unverändert"
             }
             Self::Library => "Diese Art von Tresor wird nicht unterstützt",
+            Self::Otp => "Das ist kein Schlüssel für Authenticator-Codes",
+            Self::Qr => "Kein QR-Code für Authenticator-Codes gefunden",
             Self::Gone => "Den Eintrag gibt es nicht mehr",
         })
     }
@@ -67,15 +77,15 @@ pub struct Strength {
     pub rounds: u64,
 }
 impl Strength {
-    /// Half a second on this device, but never less than three rounds. OWASP asks
-    /// for 46 MiB and one round at least.
+    /// One second on this device for every guess, but never less than three rounds.
+    /// OWASP asks for 46 MiB and one round at least.
     pub fn fitting() -> Result<Self> {
         let one = |rounds| Self {
             memory: 256 << 20,
             rounds,
         };
         let took = measure(one(1))?.as_secs_f64().max(0.001);
-        Ok(one(((0.5 / took) as u64).clamp(3, 10)))
+        Ok(one(((1. / took) as u64).clamp(3, 60)))
     }
 }
 /// Time for one unlock with these settings.
@@ -86,6 +96,30 @@ pub fn measure(s: Strength) -> Result<Duration> {
     let key = DatabaseKey::new().with_password("x");
     db.save(&mut vec![], key).map_err(|_| Error::Library)?;
     Ok(began.elapsed())
+}
+/// The second factor: 32 random bytes in the format of KeePass 2, which are part
+/// of the encryption. Without them the right password opens nothing.
+pub fn make_key_file(to: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(Error::Exists);
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *key).map_err(|_| Error::Write)?;
+    let hex = |b: &[u8]| -> Zeroizing<String> {
+        let mut s = String::with_capacity(b.len() * 2);
+        b.iter()
+            .for_each(|b| write!(s, "{b:02X}").unwrap_or_default());
+        s.into()
+    };
+    let sum = hex(&sum(&*key)[..4]);
+    let text = Zeroizing::new(format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<KeyFile>\n\t<Meta>\n\t\t\
+         <Version>2.0</Version>\n\t</Meta>\n\t<Key>\n\t\t<Data Hash=\"{}\">{}</Data>\n\
+         \t</Key>\n</KeyFile>\n",
+        *sum,
+        *hex(&*key)
+    ));
+    copy(text.as_bytes(), to)
 }
 /// An earlier state of the vault that is still there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +137,13 @@ struct Key {
     file: Option<Zeroizing<Vec<u8>>>,
 }
 impl Key {
+    fn new(password: &str, file: Option<&Path>) -> Result<Self> {
+        let file = file.map(|p| read(p).map(Zeroizing::new)).transpose();
+        Ok(Self {
+            password: Zeroizing::new(password.into()),
+            file: file.map_err(|_| Error::KeyFile)?,
+        })
+    }
     fn get(&self) -> Result<DatabaseKey> {
         let mut k = DatabaseKey::new();
         if !self.password.is_empty() || self.file.is_none() {
@@ -121,10 +162,12 @@ pub struct Vault {
     path: PathBuf,
     pub(crate) db: Database,
     key: Key,
-    /// Of the file as it was read or written last.
-    seen: [u8; 32],
+    /// Of the file as it was read or written last. Held while writing.
+    seen: Arc<Mutex<[u8; 32]>>,
     access: Access,
-    pub(crate) dirty: bool,
+    /// Counts the changes. Clones share which one is in the file.
+    pub(crate) rev: u64,
+    saved: Arc<AtomicU64>,
 }
 fn sum(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
@@ -150,7 +193,13 @@ fn why(e: DatabaseOpenError) -> Error {
     }
 }
 impl Vault {
-    pub fn create(path: &Path, password: &str, name: &str, s: Strength) -> Result<Self> {
+    pub fn create(
+        path: &Path,
+        password: &str,
+        key_file: Option<&Path>,
+        name: &str,
+        s: Strength,
+    ) -> Result<Self> {
         if std::fs::symlink_metadata(path).is_ok() {
             return Err(Error::Exists);
         }
@@ -161,31 +210,29 @@ impl Vault {
         db.meta.history_max_items = Some(10);
         db.meta.recyclebin_enabled = Some(true);
         db.root_mut().name = name.into();
-        let key = Key {
-            password: Zeroizing::new(password.into()),
-            file: None,
-        };
+        let key = Key::new(password, key_file)?;
         let mut v = Self {
             path: path.into(),
             db,
             key,
-            seen: [0; 32],
+            seen: Default::default(),
             access: Access::Full,
-            dirty: true,
+            rev: 1,
+            saved: Default::default(),
         };
-        v.write(path, false)?;
+        v.save_new(path)?;
         v.path = path.canonicalize().map_err(|_| Error::Unreadable)?;
         Ok(v)
     }
     pub fn open(path: &Path, password: &str, key_file: Option<&Path>) -> Result<Self> {
         // The file itself, so that saving does not replace a link to it.
         let path = path.canonicalize().map_err(|_| Error::Unreadable)?;
+        let key = Key::new(password, key_file)?;
+        Self::load(path, key)
+    }
+    fn load(path: PathBuf, key: Key) -> Result<Self> {
         let data = read(&path)?;
         guard::header(&data)?;
-        let key = Key {
-            password: Zeroizing::new(password.into()),
-            file: key_file.map(|p| read(p).map(Zeroizing::new)).transpose()?,
-        };
         let (k1, k2) = (key.get()?, key.get()?);
         // Both have to calculate the key, so they do it side by side.
         let (db, xml) = std::thread::scope(|s| {
@@ -202,12 +249,13 @@ impl Vault {
             _ => Access::Old,
         };
         Ok(Self {
-            seen: sum(&data),
+            seen: Arc::new(Mutex::new(sum(&data))),
             path,
             db,
             key,
             access,
-            dirty: false,
+            rev: 0,
+            saved: Default::default(),
         })
     }
     pub fn path(&self) -> &Path {
@@ -230,7 +278,10 @@ impl Vault {
         }
     }
     pub fn dirty(&self) -> bool {
-        self.dirty
+        self.rev > self.saved.load(Ordering::Acquire)
+    }
+    fn seen(&self) -> MutexGuard<'_, [u8; 32]> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// Such as "Argon2id, 64 MiB, 10".
     pub fn protection(&self) -> String {
@@ -247,7 +298,8 @@ impl Vault {
     }
     /// Whether the file is still the one that was opened.
     pub fn untouched(&self) -> Result<bool> {
-        Ok(sum(&read(&self.path)?) == self.seen)
+        let seen = self.seen();
+        Ok(sum(&read(&self.path)?) == *seen)
     }
     pub fn is_password(&self, typed: &str) -> bool {
         // Both are on this side of the lock, so timing tells nobody anything.
@@ -258,13 +310,51 @@ impl Vault {
         self.may_write()?;
         self.key.password = Zeroizing::new(new.into());
         self.db.meta.master_key_changed = Some(keepass::db::Times::now());
-        self.dirty = true;
+        self.rev += 1;
         Ok(())
     }
-    pub fn save(&mut self) -> Result<()> {
+    pub fn has_key_file(&self) -> bool {
+        self.key.file.is_some()
+    }
+    /// For a second place, in case the first one gets lost.
+    pub fn copy_key_file(&self, to: &Path) -> Result<()> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(Error::Exists);
+        }
+        copy(self.key.file.as_ref().ok_or(Error::KeyFile)?, to)
+    }
+    /// A second factor from now on, or none any more. Applies with the next saving.
+    pub fn set_key_file(&mut self, file: Option<&Path>) -> Result<()> {
         self.may_write()?;
-        let path = self.path.clone();
-        self.write(&path, true)
+        self.key = Key::new(&self.key.password, file)?;
+        self.db.meta.master_key_changed = Some(keepass::db::Times::now());
+        self.rev += 1;
+        Ok(())
+    }
+    /// Also right while a clone is being saved: the later state wins.
+    pub fn save(&self) -> Result<()> {
+        self.may_write()?;
+        let mut seen = self.seen();
+        if !self.dirty() {
+            return Ok(());
+        }
+        *seen = self.write(&self.path, Some(*seen))?;
+        self.saved.store(self.rev, Ordering::Release);
+        Ok(())
+    }
+    fn save_new(&self, path: &Path) -> Result<()> {
+        *self.seen() = self.write(path, None)?;
+        self.saved.store(self.rev, Ordering::Release);
+        Ok(())
+    }
+    /// Reads the file again, with the same key.
+    pub fn reopen(&self) -> Result<Self> {
+        Self::load(self.path.clone(), self.key.clone())
+    }
+    /// Whether an earlier version can be opened, and how much is in it.
+    pub fn test(&self, v: &Version) -> Result<usize> {
+        let old = Self::load(v.path.clone(), self.key.clone())?;
+        Ok(old.items().iter().filter(|i| !i.binned).count())
     }
     /// An encrypted copy, for instance on a stick. Checked like the vault itself.
     pub fn copy_to(&self, to: &Path) -> Result<()> {
@@ -272,27 +362,32 @@ impl Vault {
             return Err(Error::Exists);
         }
         let data = read(&self.path)?;
-        if sum(&data) != self.seen {
+        if sum(&data) != *self.seen() {
             return Err(Error::Changed);
         }
-        let tmp = Tmp::new(to)?;
-        tmp.fill(&data)?;
-        if read(&tmp.0)? != data {
-            return Err(Error::Check);
-        }
-        tmp.put(to, false)
+        copy(&data, to)
+    }
+    /// When somebody else has changed the file: this state gets one of its own,
+    /// so that nobody loses anything.
+    pub fn save_beside(&self) -> Result<PathBuf> {
+        self.may_write()?;
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let when = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let to = self.path.with_file_name(format!("{stem} ({when}).kdbx"));
+        self.write(&to, None)?;
+        Ok(to)
     }
     /// Everything is written and read back before the old file is replaced.
-    fn write(&mut self, path: &Path, replace: bool) -> Result<()> {
+    fn write(&self, path: &Path, replace: Option<[u8; 32]>) -> Result<[u8; 32]> {
         let mut db = self.db.clone();
         db.upgrade().map_err(|_| Error::ReadOnly)?;
         let mut data = vec![];
         db.save(&mut data, self.key.get()?)
             .map_err(|_| Error::Library)?;
         let _lock = Lock::new(path)?;
-        if replace {
+        if let Some(seen) = replace {
             match read(path) {
-                Ok(old) if sum(&old) == self.seen => (),
+                Ok(old) if sum(&old) == seen => (),
                 _ => return Err(Error::Changed),
             }
         }
@@ -304,20 +399,36 @@ impl Vault {
         if again != data || !guard::same(&new, &db) {
             return Err(Error::Check);
         }
-        if replace {
+        if let Some(seen) = replace {
             keep(path)?;
             // Checked again, the calculation takes a moment.
-            if sum(&read(path)?) != self.seen {
+            if sum(&read(path)?) != seen {
                 return Err(Error::Changed);
             }
         }
-        tmp.put(path, replace)?;
-        (self.db, self.seen, self.dirty) = (new, sum(&data), false);
-        Ok(())
+        tmp.put(path, replace.is_some())?;
+        Ok(sum(&data))
     }
     /// Newest first.
     pub fn versions(&self) -> Vec<Version> {
         versions(&self.path)
+    }
+}
+fn copy(data: &[u8], to: &Path) -> Result<()> {
+    let tmp = Tmp::new(to)?;
+    tmp.fill(data)?;
+    if read(&tmp.0)? != data {
+        return Err(Error::Check);
+    }
+    tmp.put(to, false)
+}
+impl Version {
+    /// Under a new name, the present vault stays as it is.
+    pub fn restore(&self, to: &Path) -> Result<()> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(Error::Exists);
+        }
+        copy(&read(&self.path)?, to)
     }
 }
 /// Next to the vault, so that a backup of the folder has them too.

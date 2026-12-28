@@ -36,6 +36,8 @@ pub struct Draft {
     pub password: Zeroizing<String>,
     pub url: String,
     pub notes: Zeroizing<String>,
+    /// For the codes of an authenticator, as a link.
+    pub otp: Zeroizing<String>,
     pub favourite: bool,
     pub group: Uuid,
 }
@@ -128,13 +130,14 @@ impl Vault {
             password: get(fields::PASSWORD).into(),
             url: get(fields::URL),
             notes: get(fields::NOTES).into(),
+            otp: get(fields::OTP).into(),
             favourite: e.tags.iter().any(|t| t == FAVOURITE),
             group: e.parent().id().uuid(),
         })
     }
     pub fn extras(&self, id: Uuid) -> Result<Vec<Extra>> {
         let e = self.entry(id)?;
-        let known = |n: &str| fields::KNOWN_FIELDS.contains(&n);
+        let known = |n: &str| fields::KNOWN_FIELDS.contains(&n) || n == fields::OTP;
         let mut all: Vec<_> = e
             .fields
             .iter()
@@ -184,7 +187,7 @@ impl Vault {
         let mut e = g.add_entry();
         put(&mut e, d);
         let id = e.id().uuid();
-        self.dirty = true;
+        self.rev += 1;
         Ok(id)
     }
     /// The state before goes into the history of the entry.
@@ -218,7 +221,7 @@ impl Vault {
         }
         // Dropped versions may have been the last ones with their attachment.
         self.db.remove_unused_attachments();
-        self.dirty = true;
+        self.rev += 1;
         Ok(())
     }
     /// Into the bin first, from there for good. True if it is gone now.
@@ -236,7 +239,7 @@ impl Vault {
             // The deletion is written down for programs that compare copies.
             None => e.track_changes().remove(),
         }
-        self.dirty = true;
+        self.rev += 1;
         Ok(bin.is_none())
     }
     fn make_bin(&mut self) -> GroupId {
@@ -263,7 +266,7 @@ impl Vault {
             .ok_or(Error::Gone)?;
         let mut new = g.add_group();
         new.name = name.into();
-        self.dirty = true;
+        self.rev += 1;
         Ok(new.id().uuid())
     }
     pub fn rename_group(&mut self, id: Uuid, name: &str) -> Result<()> {
@@ -274,7 +277,7 @@ impl Vault {
             .ok_or(Error::Gone)?;
         g.name = name.into();
         g.times.last_modification = Some(Times::now());
-        self.dirty = true;
+        self.rev += 1;
         Ok(())
     }
     /// Only empty ones, so that nothing disappears with them.
@@ -287,7 +290,7 @@ impl Vault {
             return Ok(false);
         }
         let done = self.db.group_mut(at).unwrap().track_changes().remove();
-        self.dirty = true;
+        self.rev += 1;
         Ok(done.is_ok())
     }
 }
@@ -299,13 +302,19 @@ fn put(e: &mut Entry, d: &Draft) {
         (fields::PASSWORD, &*d.password),
         (fields::URL, &d.url),
         (fields::NOTES, &*d.notes),
+        (fields::OTP, &*d.otp),
     ];
     for (name, v) in all {
         let before = e.fields.get(name);
         if before.is_some_and(|b| b.get() == v) {
             continue;
         }
-        let hide = before.is_some_and(Value::is_protected) || name == fields::PASSWORD;
+        if name == fields::OTP && v.is_empty() {
+            e.fields.remove(name);
+            continue;
+        }
+        let hide = before.is_some_and(Value::is_protected)
+            || [fields::PASSWORD, fields::OTP].contains(&name);
         match hide {
             true => e.set_protected(name, v.as_str()),
             false => e.set_unprotected(name, v.as_str()),

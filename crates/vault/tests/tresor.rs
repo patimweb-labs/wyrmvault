@@ -1,8 +1,11 @@
 //! Whole vaults on the disk, without any network.
 use std::path::{Path, PathBuf};
 use wyrmvault_core::generator::{self, Letters};
-use wyrmvault_core::{Access, Draft, Error, Extra, Strength, Vault};
+use wyrmvault_core::otp;
+use wyrmvault_core::{Access, Draft, Error, Extra, Strength, Vault, Zeroizing};
 
+#[global_allocator]
+static WIPING: wyrmvault_core::Wiping = wyrmvault_core::Wiping;
 const WORD: &str = "nur zum Testen gedacht";
 /// Quick, because nothing here needs protection.
 const QUICK: Strength = Strength {
@@ -16,13 +19,14 @@ fn draft(v: &Vault, title: &str, password: &str) -> Draft {
         password: password.to_owned().into(),
         url: "https://example.org/an?melden=1&x=<2>".into(),
         notes: "Zeile 1\nZeile 2 äöü 🐉".to_owned().into(),
+        otp: Default::default(),
         favourite: true,
         group: v.root(),
     }
 }
 fn new(dir: &Path) -> (PathBuf, Vault) {
     let p = dir.join("Größe & Co.kdbx");
-    let v = Vault::create(&p, WORD, "Prüfung", QUICK).unwrap();
+    let v = Vault::create(&p, WORD, None, "Prüfung", QUICK).unwrap();
     (p, v)
 }
 fn err<T>(r: Result<T, Error>) -> Error {
@@ -93,7 +97,10 @@ fn wrong_or_broken_files_are_refused() {
     let (p, _) = new(d.path());
     assert_eq!(err(Vault::open(&p, "falsch", None)), Error::Password);
     assert_eq!(err(Vault::open(&p, "", None)), Error::Password);
-    assert_eq!(err(Vault::create(&p, WORD, "x", QUICK)), Error::Exists);
+    assert_eq!(
+        err(Vault::create(&p, WORD, None, "x", QUICK)),
+        Error::Exists
+    );
     let good = std::fs::read(&p).unwrap();
     let bad = d.path().join("kaputt");
     let open = |data: &[u8]| {
@@ -185,6 +192,72 @@ fn earlier_versions_and_copies_can_be_opened() {
     Vault::open(&p, "neues Masterpasswort", None).unwrap();
 }
 #[test]
+fn clones_save_without_getting_in_each_others_way() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, mut v) = new(d.path());
+    std::thread::scope(|s| {
+        for i in 0..12 {
+            v.add(&draft(&v, &format!("{i}"), "x")).unwrap();
+            let c = v.clone();
+            s.spawn(move || c.save().unwrap());
+        }
+    });
+    v.save().unwrap();
+    assert!(!v.dirty());
+    assert_eq!(v.reopen().unwrap().items().len(), 12);
+    // Somebody else, and both states remain.
+    let mut other = Vault::open(&p, WORD, None).unwrap();
+    other.add(&draft(&other, "fremd", "x")).unwrap();
+    other.save().unwrap();
+    v.add(&draft(&v, "eigen", "x")).unwrap();
+    assert_eq!(err(v.save()), Error::Changed);
+    let beside = Vault::open(&v.save_beside().unwrap(), WORD, None).unwrap();
+    assert!(beside.items().iter().any(|i| i.title == "eigen"));
+    let v = v.reopen().unwrap();
+    assert!(v.items().iter().any(|i| i.title == "fremd"));
+    let old = &v.versions()[0];
+    assert_eq!(v.test(old), Ok(12));
+    let to = d.path().join("zurück.kdbx");
+    old.restore(&to).unwrap();
+    assert_eq!(err(old.restore(&to)), Error::Exists);
+}
+#[test]
+fn the_key_file_is_a_second_factor() {
+    let d = tempfile::tempdir().unwrap();
+    let (p, mut v) = new(d.path());
+    let [one, two] = ["eins.keyx", "zwei.keyx"].map(|n| d.path().join(n));
+    for k in [&one, &two] {
+        wyrmvault_core::make_key_file(k).unwrap();
+    }
+    assert_ne!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
+    assert_eq!(err(wyrmvault_core::make_key_file(&one)), Error::Exists);
+    v.set_key_file(Some(&one)).unwrap();
+    v.save().unwrap();
+    // The right password alone is worth nothing, and neither is the file alone.
+    for (word, key) in [
+        (WORD, None),
+        (WORD, Some(&two)),
+        ("", Some(&one)),
+        ("x", Some(&one)),
+    ] {
+        let e = err(Vault::open(&p, word, key.map(|k| k.as_path())));
+        assert_eq!(e, Error::Password);
+    }
+    assert_eq!(
+        err(Vault::open(&p, WORD, Some(&d.path().join("weg")))),
+        Error::KeyFile
+    );
+    let mut v = Vault::open(&p, WORD, Some(&one)).unwrap();
+    assert!(v.has_key_file());
+    v.set_key_file(None).unwrap();
+    v.save().unwrap();
+    Vault::open(&p, WORD, None).unwrap();
+    let p = d.path().join("neu.kdbx");
+    Vault::create(&p, WORD, Some(&two), "neu", QUICK).unwrap();
+    assert_eq!(err(Vault::open(&p, WORD, None)), Error::Password);
+    Vault::open(&p, WORD, Some(&two)).unwrap();
+}
+#[test]
 fn deleting_goes_over_the_bin() {
     let d = tempfile::tempdir().unwrap();
     let (_, mut v) = new(d.path());
@@ -247,6 +320,84 @@ fn a_kill_while_saving_leaves_a_whole_file() {
         most = n;
     }
     assert!(most > 25, "{most}");
+}
+/// How often something lies in the memory of this program that can be written.
+#[cfg(target_os = "linux")]
+fn in_memory(what: &[u8]) -> usize {
+    use std::io::{Read, Seek, SeekFrom};
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let mut mem = std::fs::File::open("/proc/self/mem").unwrap();
+    let mut n = 0;
+    let mut part = vec![0; 1 << 20];
+    for l in maps.lines().filter(|l| l.contains(" rw")) {
+        let (from, to) = l.split(' ').next().unwrap().split_once('-').unwrap();
+        let at = |s: &str| u64::from_str_radix(s, 16).unwrap();
+        let (mut from, to) = (at(from), at(to));
+        while from < to {
+            let len = (to - from).min(part.len() as u64) as usize;
+            let read = mem.seek(SeekFrom::Start(from)).is_ok();
+            // The first letter is changed, or this search would find itself.
+            if read && mem.read_exact(&mut part[..len]).is_ok() {
+                let all = part[..len].windows(what.len());
+                n += all
+                    .filter(|w| w[0] == what[0] ^ 1 && w[1..] == what[1..])
+                    .count();
+            }
+            part.fill(0);
+            from += len as u64;
+        }
+    }
+    n
+}
+/// Alone in its process: `cargo test -- --ignored --exact locking_clears_the_memory`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "other tests would disturb it"]
+fn locking_clears_the_memory() {
+    let d = tempfile::tempdir().unwrap();
+    // Made at run time and never whole in this function.
+    let word = |n: u32| {
+        let s: String = (0..24)
+            .map(|i| (b'a' + ((i * 7 + n * 5 + i * i) % 26) as u8) as char)
+            .collect();
+        s
+    };
+    let changed = |n: u32| {
+        let mut b = word(n).into_bytes();
+        b[0] ^= 1;
+        b
+    };
+    let p = d.path().join("m.kdbx");
+    let exe = std::env::current_exe().unwrap();
+    if std::env::var_os("WYRMVAULT_MACHEN").is_none() {
+        // Another process writes the file, so that this one only opens it.
+        let mut c = std::process::Command::new(exe);
+        c.args(["--exact", "locking_clears_the_memory", "--ignored"]);
+        c.env("WYRMVAULT_MACHEN", &p);
+        assert!(c.status().unwrap().success());
+    } else {
+        let p = PathBuf::from(std::env::var_os("WYRMVAULT_MACHEN").unwrap());
+        let mut v = Vault::create(&p, &word(1), None, "m", QUICK).unwrap();
+        let mut x = draft(&v, "m", &word(2));
+        x.notes = word(3).into();
+        v.add(&x).unwrap();
+        v.save().unwrap();
+        return;
+    }
+    let mut v = Vault::open(&p, &Zeroizing::new(word(1)), None).unwrap();
+    let id = v.items()[0].id;
+    let mut x = v.draft(id).unwrap();
+    x.title = "neu".into();
+    v.change(id, &x).unwrap();
+    v.save().unwrap();
+    drop(x);
+    let names = ["Masterpasswort", "Passwort", "Notiz"];
+    let count = || [1, 2, 3].map(|n| in_memory(&changed(n)));
+    println!("offen:    {names:?} {:?}", count());
+    drop(v);
+    let left = count();
+    println!("gesperrt: {names:?} {left:?}");
+    assert_eq!(left, [0; 3]);
 }
 /// `WYRMVAULT_VOLL` is a folder with about 40 kB left.
 #[test]
@@ -400,19 +551,33 @@ fn keepassxc_reads_what_we_write_and_the_other_way_round() {
     assert_eq!(v.access(), &Access::Full);
     assert_eq!(v.draft(bank).unwrap().user, "neuer Name");
     // Ours from the start.
-    let mut v = Vault::create(Path::new(&at("eigen.kdbx")), WORD, "Eigen", QUICK).unwrap();
-    v.add(&draft(&v, "Zugang", "p\"w'<>&äöü")).unwrap();
+    let mut v = Vault::create(Path::new(&at("eigen.kdbx")), WORD, None, "Eigen", QUICK).unwrap();
+    let mut x = draft(&v, "Zugang", "p\"w'<>&äöü");
+    x.otp = otp::tidy("JBSWY3DPEHPK3PXP", "Zugang").unwrap();
+    v.add(&x).unwrap();
     let old = v.add(&draft(&v, "weg", "x")).unwrap();
     v.delete(old).unwrap();
     v.save().unwrap();
     assert_eq!(show("eigen.kdbx", "Zugang").trim_end(), "p\"w'<>&äöü");
+    // Both show the same code. Around the change of codes it may take a second try.
+    let same = || {
+        let theirs = r.run(&["show", "-t", &at("eigen.kdbx"), "Zugang"], &once);
+        theirs.trim() == *otp::code_now(&x.otp).unwrap().digits
+    };
+    assert!(same() || same());
     let info = r.run(&["db-info", &at("eigen.kdbx")], &once);
     println!("{info}");
     assert!(info.contains("Argon2id"));
     r.run(&["add", "-u", "bo", "-g", &at("eigen.kdbx"), "Neu"], &once);
-    let v = Vault::open(Path::new(&at("eigen.kdbx")), WORD, None).unwrap();
+    let mut v = Vault::open(Path::new(&at("eigen.kdbx")), WORD, None).unwrap();
     assert_eq!(v.items().len(), 3);
     assert_eq!(v.access(), &Access::Full);
+    // The second factor means the same to both.
+    wyrmvault_core::make_key_file(Path::new(&at("zwei.keyx"))).unwrap();
+    v.set_key_file(Some(Path::new(&at("zwei.keyx")))).unwrap();
+    v.save().unwrap();
+    let list = r.run(&["ls", "-k", &at("zwei.keyx"), &at("eigen.kdbx")], &once);
+    assert!(list.contains("Zugang"), "{list}");
 }
 #[test]
 #[ignore = "meant for release builds"]
