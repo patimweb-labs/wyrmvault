@@ -217,6 +217,7 @@ enum Found {
     /// Where the second factor shall lie.
     NewKey(PathBuf),
     KeyCopy(PathBuf),
+    Strength(Strength),
     Otp(Result<Zeroizing<String>, Error>),
 }
 #[derive(PartialEq, Clone, Copy)]
@@ -231,7 +232,11 @@ enum Dialog {
     Settings,
     Vault,
     Password,
+    /// Give up the second factor.
+    Factor,
     Group(Option<Uuid>, String),
+    /// All earlier versions.
+    Versions,
     /// Delete for good.
     Delete(Uuid),
     /// Leave the form with changes in it.
@@ -397,6 +402,12 @@ impl App {
                         .map(|o| o.vault.copy_key_file(&p));
                     self.told(done, "Kopie der Schlüsseldatei gespeichert")
                 }
+                Some(Found::Strength(s)) => {
+                    let slot = self.safe.slot.clone();
+                    let mut slot = slot.lock().unwrap();
+                    let done = slot.as_mut().map(|o| o.vault.strengthen(s));
+                    self.told(done, "Die Verschlüsselung ist jetzt stärker")
+                }
                 Some(Found::Otp(r)) => {
                     let slot = self.safe.slot.clone();
                     let mut slot = slot.lock().unwrap();
@@ -528,7 +539,8 @@ impl App {
         self.dialogs(&ctx, slot.as_mut());
         drop(slot);
         if lock {
-            self.safe.lock()
+            self.safe.lock();
+            self.safe.clip.lock().unwrap().clear()
         }
         self.toast(ui);
         self.pointers.apply(&ctx);
@@ -549,6 +561,7 @@ impl App {
         Area::new(Id::unique("note"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0., -22.))
             .order(Order::Tooltip)
+            .interactable(false)
             .show(ui.ctx(), |ui| {
                 Frame::new()
                     .fill(look().tile)

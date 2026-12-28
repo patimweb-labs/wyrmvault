@@ -114,7 +114,8 @@ impl App {
     }
     /// The app goes on, only the window is gone.
     fn rest(&mut self) {
-        // Nobody is looking any more.
+        // Nobody is looking any more. What was copied keeps its time: closing the
+        // window is often the way to where it is needed.
         self.safe.lock();
         self.dialog = None;
         self.wipe();
@@ -143,7 +144,10 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
-                Event::Extra => self.safe.lock(),
+                Event::Extra => {
+                    self.safe.lock();
+                    self.safe.clip.lock().unwrap().clear()
+                }
                 Event::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);

@@ -8,6 +8,7 @@ impl App {
             (Dialog::Settings, _) => self.settings(ctx),
             (Dialog::Vault, Some(o)) => self.vault(ctx, o),
             (Dialog::Password, Some(o)) => self.password(ctx, o),
+            (Dialog::Factor, Some(o)) => self.drop_factor(ctx, o),
             (Dialog::Group(id, name), Some(o)) => self.group(ctx, o, id, name),
             (Dialog::Delete(id), Some(o)) => {
                 let text = "Der Eintrag wird mit allen früheren Passwörtern entfernt. In den Sicherungen bleibt er erhalten.";
@@ -15,6 +16,18 @@ impl App {
                 let (closed, sure) = self.sure(ctx, icons::TRASH_2, yes, text, yes);
                 if sure {
                     self.delete(o, id)
+                }
+                closed || sure
+            }
+            (Dialog::Versions, Some(o)) => {
+                let text = "Danach kannst du nicht mehr zu einem früheren Stand zurück. Der Tresor selbst bleibt.";
+                let head = "Frühere Fassungen löschen";
+                let (closed, sure) = self.sure(ctx, icons::TRASH_2, head, text, "Löschen");
+                if sure {
+                    self.told(
+                        Some(o.vault.forget_versions()),
+                        "Frühere Fassungen gelöscht",
+                    )
                 }
                 closed || sure
             }
@@ -32,7 +45,8 @@ impl App {
         };
         if done {
             self.dialog = match self.dialog {
-                Some(Dialog::Password) => {
+                Some(Dialog::Versions) => Some(Dialog::Vault),
+                Some(Dialog::Password | Dialog::Factor) => {
                     self.wipe();
                     Some(Dialog::Vault)
                 }
@@ -124,7 +138,9 @@ impl App {
         let head = o.vault.name();
         let (closed, _) = modal(ctx, icons::SHIELD_CHECK, &head, 520., |ui| {
             let height = (ctx.content_rect().height() - 190.).max(200.);
-            ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            let least = height.min(560.);
+            let area = ScrollArea::vertical().max_height(height);
+            area.min_scrolled_height(least).show(ui, |ui| {
                 let width = ui.available_width() - 10.;
                 ui.set_width(width);
                 ui.label(short(o.vault.path()));
@@ -135,6 +151,15 @@ impl App {
                     self.wipe();
                     self.failed = None;
                     self.dialog = Some(Dialog::Password)
+                }
+                if o.vault.weak() {
+                    let text = "Das Masterpasswort lässt sich hier schneller durchprobieren als nötig.";
+                    callout(ui, icons::CIRCLE_ALERT, look().gold, text);
+                    let b = btn(icons::SHIELD, "Verschlüsselung verstärken", Tone::Primary);
+                    let ready = full && self.finding.is_none();
+                    if ui.add_enabled(ready, b.width(width)).clicked() {
+                        self.find(|| Strength::fitting().ok().map(Found::Strength))
+                    }
                 }
                 self.second_factor(ui, o, width, full);
                 Self::caption(ui, "Sicherung");
@@ -184,13 +209,44 @@ impl App {
         }
         let b = btn(icons::X, "Ausschalten", Tone::Ghost).width(width);
         if ui.add_enabled(full, b).clicked() {
-            let done = o.vault.set_key_file(None);
-            if done.is_ok() {
-                self.key = None;
-                self.remember(&o.vault)
-            }
-            self.told(Some(done), "Ab jetzt genügt das Masterpasswort")
+            self.wipe();
+            self.failed = None;
+            self.dialog = Some(Dialog::Factor)
         }
+    }
+    fn drop_factor(&mut self, ctx: &Context, o: &mut Open) -> bool {
+        let head = "Zweiten Faktor ausschalten?";
+        let (closed, ok) = modal(ctx, icons::KEY_ROUND, t(head), 440., |ui| {
+            hint(
+                ui,
+                "Danach genügt das Masterpasswort, um den Tresor zu öffnen.",
+            );
+            let w = ui.available_width();
+            let now = "Masterpasswort";
+            let r = field(ui, "old", icons::LOCK, &mut self.old, now, w, true);
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus()
+            }
+            self.trouble(ui);
+            ui.add_space(8.);
+            let b = btn(icons::X, "Ausschalten", Tone::Off);
+            ui.add_enabled(!self.old.is_empty(), b).clicked()
+        });
+        if !ok {
+            return closed;
+        }
+        if !o.vault.is_password(&self.old) {
+            self.failed = Some(Error::Password);
+            return false;
+        }
+        self.failed = None;
+        let done = o.vault.set_key_file(None);
+        if done.is_ok() {
+            self.key = None;
+            self.remember(&o.vault)
+        }
+        self.told(Some(done), "Ab jetzt genügt das Masterpasswort");
+        true
     }
     fn versions(&mut self, ui: &mut Ui, o: &mut Open) {
         // From the disk only now and then, not with every frame.
@@ -204,7 +260,16 @@ impl App {
             new
         });
         if all.is_empty() {
-            hint(ui, "Noch keine");
+            return hint(ui, "Noch keine");
+        }
+        hint(
+            ui,
+            "Sie öffnen mit dem Schlüssel von damals. Hast du Masterpasswort oder zweiten Faktor geändert, lösche sie, sobald alles klappt.",
+        );
+        let width = ui.available_width();
+        let b = btn(icons::TRASH_2, "Frühere Fassungen löschen", Tone::Ghost).width(width);
+        if ui.add_enabled(!o.saving, b).clicked() {
+            self.dialog = Some(Dialog::Versions)
         }
         for v in &all {
             ui.horizontal(|ui| {

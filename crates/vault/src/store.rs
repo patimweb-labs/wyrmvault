@@ -1,6 +1,6 @@
 //! One vault file: how it is opened and how it is replaced.
 use crate::guard;
-use keepass::config::{DatabaseVersion, KdfConfig};
+use keepass::config::{DatabaseVersion, KdfConfig, OuterCipherConfig};
 use keepass::{Database, DatabaseKey, db::DatabaseOpenError};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -77,15 +77,20 @@ pub struct Strength {
     pub rounds: u64,
 }
 impl Strength {
-    /// One second on this device for every guess, but never less than three rounds.
+    /// One second on this device for every guess, but never less than four rounds.
     /// OWASP asks for 46 MiB and one round at least.
     pub fn fitting() -> Result<Self> {
         let one = |rounds| Self {
             memory: 256 << 20,
             rounds,
         };
-        let took = measure(one(1))?.as_secs_f64().max(0.001);
-        Ok(one(((1. / took) as u64).clamp(3, 60)))
+        // The first round comes with work that the others do not have.
+        let (a, b) = (
+            measure(one(1))?.as_secs_f64(),
+            measure(one(4))?.as_secs_f64(),
+        );
+        let each = ((b - a) / 3.).max(0.001);
+        Ok(one((((1. - a) / each) as u64).clamp(4, 60)))
     }
 }
 /// Time for one unlock with these settings.
@@ -283,9 +288,14 @@ impl Vault {
     fn seen(&self) -> MutexGuard<'_, [u8; 32]> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
-    /// Such as "Argon2id, 64 MiB, 10".
+    /// Such as "AES-256 · Argon2id, 64 MiB, 10".
     pub fn protection(&self) -> String {
-        match &self.db.config.kdf_config {
+        let cipher = match self.db.config.outer_cipher_config {
+            OuterCipherConfig::AES256 => "AES-256",
+            OuterCipherConfig::ChaCha20 => "ChaCha20",
+            _ => "Twofish",
+        };
+        let key = match &self.db.config.kdf_config {
             KdfConfig::Aes { rounds } => format!("AES-KDF, {rounds}"),
             KdfConfig::Argon2 {
                 iterations, memory, ..
@@ -294,7 +304,26 @@ impl Vault {
                 iterations, memory, ..
             } => format!("Argon2id, {} MiB, {iterations}", memory >> 20),
             _ => String::new(),
+        };
+        format!("{cipher} · {key}")
+    }
+    /// Whether guessing the password costs an attacker too little.
+    pub fn weak(&self) -> bool {
+        match self.db.config.kdf_config {
+            KdfConfig::Argon2 {
+                iterations, memory, ..
+            }
+            | KdfConfig::Argon2id {
+                iterations, memory, ..
+            } => memory < 64 << 20 || memory.saturating_mul(iterations) < 192 << 20,
+            _ => true,
         }
+    }
+    pub fn strengthen(&mut self, s: Strength) -> Result<()> {
+        self.may_write()?;
+        self.db.config.kdf_config = guard::config(s.memory, s.rounds).kdf_config;
+        self.rev += 1;
+        Ok(())
     }
     /// Whether the file is still the one that was opened.
     pub fn untouched(&self) -> Result<bool> {
@@ -409,6 +438,15 @@ impl Vault {
         tmp.put(path, replace.is_some())?;
         Ok(sum(&data))
     }
+    /// They open with the key of their time, which may be known to somebody.
+    pub fn forget_versions(&self) -> Result<()> {
+        // Nobody may be putting one there right now.
+        let _seen = self.seen();
+        for v in versions(&self.path) {
+            std::fs::remove_file(&v.path).map_err(|_| Error::Write)?
+        }
+        Ok(())
+    }
     /// Newest first.
     pub fn versions(&self) -> Vec<Version> {
         versions(&self.path)
@@ -461,6 +499,7 @@ fn versions(path: &Path) -> Vec<Version> {
 /// Puts a copy of the present file on the shelf.
 fn keep(path: &Path) -> Result<()> {
     let shelf = shelf(path);
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);

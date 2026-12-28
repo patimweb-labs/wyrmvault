@@ -27,3 +27,20 @@ Ein Benutzer mit mehreren Geräten pro Tresor. Eigener Server über HTTPS mit TL
 4. Unerwartete Rücksprünge gegenüber lokal bekanntem Stand melden. Ein neuer Client kann allein aus einer gültigen Datei deren Aktualität nicht beweisen. Externe versionierte Sicherungen behalten. Geräteentzug stoppt künftige Synchronisation. Bereits heruntergeladene Kopien bleiben lesbar, wenn das zugehörige Passwort bekannt ist. Bei Verlust betroffene Zugänge wechseln.
 
 Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation](https://keepass.info/help/base/security.html).
+
+## Was die Umsetzung anders macht
+
+- **Bibliothek:** `keepass` 0.18 (Rust, MIT). Sie schreibt nur KDBX 4.1 und nennt das selbst erprobend. Deshalb vergleicht WyrmVault beim Öffnen den gesamten Inhalt der Datei mit dem, was nach dem Speichern darin stünde, und öffnet bei jedem Unterschied nur lesend. KDBX 4.0 wird beim Speichern zu 4.1, ältere Formate bleiben lesbar, aber schreibgeschützt.
+- **Zweiter Faktor:** eine Schlüsseldatei im Format von KeePass 2 mit 32 Byte Zufall. Sie geht in die Schlüsselableitung ein, anders als ein abgefragter Code, den ein Angreifer mit der Datei einfach übergehen würde. Das Abschalten verlangt das Masterpasswort.
+- **Authenticator-Codes** (RFC 6238) für andere Konten sind entgegen dem ersten Plan enthalten, im selben Feld wie bei KeePassXC. Passwort und Code liegen dann im selben Tresor. Wer beides trennen will, nimmt für die wichtigsten Konten ein anderes Gerät.
+- **Speicher:** Ein eigener Speicherverwalter überschreibt alles, was irgendein Teil des Programms freigibt. Auf Linux und macOS verbietet der Prozess das Auslesen durch andere Programme desselben Benutzers und Speicherabbilder. Dateidialoge laufen deshalb in einem eigenen Prozess ohne Zugriff auf den Tresor.
+- **Sperren** hängt nicht am Fenster: Ein eigener Thread nimmt den Tresor weg, auch wenn hinter dem Sperrbildschirm nichts mehr gezeichnet wird.
+- **Masterpasswort öffnen per Authenticator-App** ist nur mit Server sinnvoll: Der hält einen Teil des Schlüssels zurück, bis der Code stimmt, und begrenzt die Versuche. Das gehört zur Etappe Sync.
+
+## Wogegen WyrmVault nicht schützt
+
+- Schadprogramme mit Rechten des Systems, und auf Linux unter X11 auch jedes andere Programm: Es kann Tastatur und Bildschirm mitlesen.
+- Ein erratbares oder anderswo benutztes Masterpasswort ohne zweiten Faktor.
+- Auslagerungsdatei und Ruhezustand auf Platten ohne Verschlüsselung.
+- Kopien in Verlauf oder Cloud der Zwischenablage, wenn ein fremdes Programm die Bitte um Ausschluss übergeht.
+- Frühere Fassungen und Sicherungen, die noch mit einem alten, bekannten Schlüssel öffnen.

@@ -188,6 +188,8 @@ fn earlier_versions_and_copies_can_be_opened() {
         "{rest:?}"
     );
     assert_eq!(rest.len(), 22);
+    v.forget_versions().unwrap();
+    assert!(v.versions().is_empty());
     drop(v);
     Vault::open(&p, "neues Masterpasswort", None).unwrap();
 }
@@ -250,8 +252,16 @@ fn the_key_file_is_a_second_factor() {
     let mut v = Vault::open(&p, WORD, Some(&one)).unwrap();
     assert!(v.has_key_file());
     v.set_key_file(None).unwrap();
+    assert!(v.weak());
+    v.strengthen(Strength {
+        memory: 64 << 20,
+        rounds: 3,
+    })
+    .unwrap();
     v.save().unwrap();
-    Vault::open(&p, WORD, None).unwrap();
+    let v = Vault::open(&p, WORD, None).unwrap();
+    assert!(!v.weak());
+    assert_eq!(v.protection(), "AES-256 · Argon2id, 64 MiB, 3");
     let p = d.path().join("neu.kdbx");
     Vault::create(&p, WORD, Some(&two), "neu", QUICK).unwrap();
     assert_eq!(err(Vault::open(&p, WORD, None)), Error::Password);
