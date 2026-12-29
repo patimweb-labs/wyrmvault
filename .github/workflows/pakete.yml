@@ -43,6 +43,8 @@ jobs:
         uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
       - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
       - if: ${{ !matrix.target }}
+        # Nicht PowerShell: die macht nach einem gescheiterten Test weiter.
+        shell: bash
         run: |
           cargo test --workspace --locked
           cargo build --release --locked -p wyrmvault
