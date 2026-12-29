@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WyrmVault
+GenericName=Password Manager
+GenericName[de]=Passworttresor
+Comment=A password vault that belongs to you
+Comment[de]=Passworttresor, der dir gehört
+Exec=wyrmvault %f
+Icon=wyrmvault
+StartupWMClass=wyrmvault
+Categories=Utility;Security;
+Terminal=false

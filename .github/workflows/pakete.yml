@@ -1,0 +1,133 @@
+# Baut die fertigen Pakete. Nur ein Tag wie v0.1.0 veröffentlicht sie.
+# Getaggt wird in Gitea, der Spiegel bringt den Tag hierher.
+name: Pakete
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+# Der Spiegel meldet einen Tag manchmal doppelt.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pruefen:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - if: startsWith(github.ref, 'refs/tags/v')
+        name: Tag und Version müssen übereinstimmen
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+  paket:
+    if: github.server_url == 'https://github.com'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: Linux }
+          # Apple-Chips hat GitHub oft nicht frei. Der Intel-Mac baut mit, die
+          # Tests für Apple laufen in pruefen.yml.
+          - { os: macos-15-intel, name: Apple, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, name: Intel }
+          - { os: windows-2025, name: Windows }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
+      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+      - if: ${{ !matrix.target }}
+        run: |
+          cargo test --workspace --locked
+          cargo build --release --locked -p wyrmvault
+      - if: matrix.target
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked -p wyrmvault --target ${{ matrix.target }}
+          mkdir -p target/release
+          cp target/${{ matrix.target }}/release/wyrmvault target/release/
+          lipo -archs target/release/wyrmvault | grep -x arm64
+      - if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          export VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for kind in deb rpm; do
+            docker run --rm -e VERSION -v "$PWD:/w" -w /w goreleaser/nfpm:v2.49.2 \
+              pkg -f packaging/nfpm.yaml -p $kind -t dist/WyrmVault-Linux.$kind
+          done
+          # Installieren, starten, wieder entfernen.
+          bash packaging/probe.sh dist
+      - if: runner.os == 'macOS'
+        run: bash packaging/macos.sh ${{ matrix.name }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          mkdir dist/windows
+          Copy-Item target/release/wyrmvault.exe dist/windows/
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          iscc /Q "/DVersion=$version" packaging\setup.iss
+          if ($LASTEXITCODE) { throw 'Setup' }
+          Remove-Item -Recurse dist/windows
+          # Installieren, laufen lassen, drüberinstallieren wie ein Update, entfernen.
+          $setup = "$PWD\dist\WyrmVault-Windows-Setup.exe"
+          $app = "$env:LOCALAPPDATA\Programs\WyrmVault"
+          foreach ($i in 1, 2) {
+            $p = Start-Process $setup '/SILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+            if (-not $p.WaitForExit(120000)) { throw 'Setup hängt' }
+            if ($p.ExitCode) { throw "Setup endet mit $($p.ExitCode)" }
+            if (-not (Test-Path "$app\wyrmvault.exe")) { throw 'Programm fehlt' }
+          }
+          Get-Process wyrmvault -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if (Test-Path "$app\wyrmvault.exe") { throw 'Programm noch da' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: WyrmVault-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+  release:
+    # Erst wenn alle vier Pakete gebaut und geprüft sind.
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
+    needs: [pruefen, paket]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Updateliste signieren
+        env:
+          KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem")
+          bash packaging/updateliste.sh "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/key.pem"
+          # Dieselbe Unterschrift für alle Dateien, auch die zum Selbstladen.
+          (cd dist && sha256sum * > SHA256SUMS)
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/key.pem" -in dist/SHA256SUMS | od -An -v -tx1 | tr -d ' \n' > dist/SHA256SUMS.sig
+          rm "$RUNNER_TEMP/key.pem"
+          [ "$(wc -c < dist/SHA256SUMS.sig)" = 128 ]
+      # Wer will, prüft damit, dass GitHub die Pakete aus diesem Quelltext
+      # gebaut hat: gh attestation verify DATEI --repo patimweb-labs/…
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/*
+      - run: |
+          cd dist
+          extra=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then extra+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${extra[@]}" * --verify-tag --generate-notes --title "WyrmVault ${GITHUB_REF_NAME#v}"

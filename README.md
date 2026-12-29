@@ -6,9 +6,29 @@ Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerä
 
 ![Ein Eintrag mit Benutzername, Passwort, Authenticator-Code und früheren Passwörtern](docs/main.png)
 
-> **In Arbeit, noch nicht für echte Passwörter.** Die App läuft auf Linux und ist gegen KeePassXC geprüft. Es fehlen fertige Downloads, Tests auf Windows und macOS und eine unabhängige Sicherheitsprüfung. Was geprüft ist, steht in [docs/STATUS.md](docs/STATUS.md).
+> **Frühe Version, noch nicht für echte Passwörter.** Die App läuft auf Linux und ist gegen KeePassXC geprüft. Es fehlen Tests auf Windows und macOS und eine unabhängige Sicherheitsprüfung. Was geprüft ist, steht in [docs/STATUS.md](docs/STATUS.md).
 
 [Chrome-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, CSV-Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
+
+## Installieren
+
+| System | Datei | So geht es |
+| --- | --- | --- |
+| Windows | [Setup](https://github.com/patimweb-labs/wyrmvault/releases/latest/download/WyrmVault-Windows-Setup.exe) | Öffnen und installieren. Beim ersten Mal „Weitere Informationen“ und „Trotzdem ausführen“ wählen |
+| macOS | [Apple-Chip](https://github.com/patimweb-labs/wyrmvault/releases/latest/download/WyrmVault-macOS-Apple.dmg) · [Intel](https://github.com/patimweb-labs/wyrmvault/releases/latest/download/WyrmVault-macOS-Intel.dmg) | Öffnen und die App auf „Programme“ ziehen. Beim ersten Mal unter Systemeinstellungen → Datenschutz & Sicherheit erlauben |
+| Linux | [Ubuntu, Debian](https://github.com/patimweb-labs/wyrmvault/releases/latest/download/WyrmVault-Linux.deb) · [Fedora](https://github.com/patimweb-labs/wyrmvault/releases/latest/download/WyrmVault-Linux.rpm) | Doppelklicken und installieren. Ab Ubuntu 24.04 |
+
+**Updates** meldet die App selbst. Ein Klick auf „Jetzt aktualisieren“ lädt die neue Version, prüft ihre Signatur und installiert sie.
+
+Windows und macOS fragen beim ersten Mal nach, weil die Pakete dort nicht angemeldet sind. Die Prüfsummen stehen beim [Release](https://github.com/patimweb-labs/wyrmvault/releases/latest). Mit dem Netz spricht die App nur dafür: Sie fragt beim Start und alle sechs Stunden bei GitHub nach einer neuen Version. Das lässt sich in den Einstellungen abschalten. Der Tresor verlässt dein Gerät nie.
+
+**Echtheit prüfen.** Jedes Release ab dieser Version hat signierte Prüfsummen und einen Herkunftsnachweis. Er zeigt, dass GitHub die Datei aus dem öffentlichen Quelltext gebaut hat:
+
+```bash
+gh attestation verify WyrmVault-Linux.deb --repo patimweb-labs/wyrmvault
+```
+
+`SHA256SUMS.sig` ist die Ed25519-Unterschrift unter `SHA256SUMS`, unser öffentlicher Schlüssel ist `79d715adcb5e1c21a83e7eb38d9ff7fa452ef640e3af6c2553772e4fc7d19d0b`.
 
 ## So geht es
 
@@ -50,9 +70,8 @@ cargo test --workspace --locked
 
 ## Was noch kommt
 
-1. **Fertige Downloads** für Windows, macOS und Linux.
-2. **Mehrere Geräte** über einen eigenen Server, der den Tresor nie lesen kann, und Öffnen mit einer Authenticator-App.
-3. **Unabhängige Sicherheitsprüfung** vor der ersten Freigabe.
+1. **Mehrere Geräte** über einen eigenen Server, der den Tresor nie lesen kann, und Öffnen mit einer Authenticator-App.
+2. **Unabhängige Sicherheitsprüfung**, bevor echte Passwörter hinein sollen.
 
 ## Mehr
 

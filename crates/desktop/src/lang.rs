@@ -119,6 +119,7 @@ mod tests {
             include_str!("dialogs.rs"),
             include_str!("safe.rs"),
             include_str!("life.rs"),
+            include_str!("update.rs"),
             include_str!("widgets.rs"),
             include_str!("theme.rs"),
             include_str!("../../vault/src/store.rs"),

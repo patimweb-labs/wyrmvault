@@ -1,4 +1,4 @@
-# Stand · 28.12.2026
+# Stand · 29.12.2026, Version 0.2.0
 
 Alles mit erfundenen Daten auf einem Linux-Rechner geprüft (Fedora 45, Rust 1.100). Referenz ist KeePassXC 2.8.0 in einem Container ohne Netz.
 
@@ -10,6 +10,12 @@ Alles mit erfundenen Daten auf einem Linux-Rechner geprüft (Fedora 45, Rust 1.1
 | V3 Wiederherstellung | fertig, frisches Gerät offen |
 | V4 Sync | nicht begonnen |
 | V5 Freigabe | unabhängige Prüfung offen |
+
+## Pakete und Updates in 0.2.0
+
+- Setup, DMG, DEB und RPM. Die Updateliste und die Prüfsummen sind mit Ed25519 signiert, dazu kommt ein Herkunftsnachweis von GitHub.
+- Die Suche nach Updates ist die einzige Netzverbindung der App: eine Anfrage an GitHub, ohne Angaben zum Tresor, abschaltbar. Hinweise auf Updates erscheinen nur bei gesperrtem Tresor, damit ein Neustart nichts unterbricht.
+- Am Format und an der Verschlüsselung hat sich nichts geändert. KDBX 4.1 nutzt AES-256 und Argon2id ohne Schlüsseltausch, ein Quantencomputer hilft dagegen nach heutigem Stand nicht entscheidend.
 
 ## Prüfen
 
@@ -70,7 +76,7 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - Ist beim Sperren die Platte voll und schlug das Speichern schon vorher fehl, geht die letzte Änderung verloren. Die App meldet das.
 - YubiKey als zweiter Faktor: möglich, braucht ein Gerät zum Testen.
 - Anzeige, wann zuletzt eine Sicherung gemacht wurde.
-- Pakete, Signaturen, unabhängige Sicherheitsprüfung.
+- Unabhängige Sicherheitsprüfung, Apple- und Microsoft-Signatur.
 
 ## Lokaler Ausbau
 

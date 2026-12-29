@@ -22,11 +22,14 @@ getrandom.workspace = true
 hex.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 notify-rust = "4"
+ring = "0.17"
+semver = "1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
 sys-locale = "0.3"
+ureq = "3"
 wyrmvault-core.workspace = true
 
 [target.'cfg(unix)'.dependencies]

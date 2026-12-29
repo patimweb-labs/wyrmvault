@@ -1,0 +1,26 @@
+# DEB und RPM. Aufruf aus dem Projektordner mit VERSION in der Umgebung.
+name: wyrmvault
+arch: amd64
+version: ${VERSION}
+maintainer: patimweb <noreply@github.com>
+vendor: patimweb
+description: Passworttresor, der dir gehört
+homepage: https://github.com/patimweb-labs/wyrmvault
+license: GPL-3.0-only
+section: utils
+contents:
+  - src: target/release/wyrmvault
+    dst: /usr/bin/wyrmvault
+    file_info: { mode: 0755 }
+  - src: packaging/wyrmvault.desktop
+    dst: /usr/share/applications/wyrmvault.desktop
+  - src: crates/desktop/assets/icon.png
+    dst: /usr/share/icons/hicolor/512x512/apps/wyrmvault.png
+  - src: LICENSE
+    dst: /usr/share/licenses/wyrmvault/LICENSE
+overrides:
+  deb:
+    depends: ["libc6 (>= 2.39)", libgcc-s1]
+    recommends: [pkexec, xdg-utils]
+  rpm:
+    depends: ["glibc >= 2.39", libgcc]

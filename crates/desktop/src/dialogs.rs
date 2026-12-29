@@ -479,8 +479,7 @@ impl App {
                     ui.add_space(4.);
                     self.life_settings(ui);
                     ui.add_space(6.);
-                    let version = env!("CARGO_PKG_VERSION");
-                    hint(ui, &format!("WyrmVault {version} · GPL-3.0"));
+                    self.update_settings(ui);
                 });
         });
         if before != serde_json::to_string(&self.profile).unwrap_or_default() {

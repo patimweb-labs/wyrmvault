@@ -16,6 +16,7 @@ mod safe;
 mod shell;
 #[allow(dead_code)]
 mod theme;
+mod update;
 mod watch;
 #[allow(dead_code)]
 mod widgets;
@@ -92,6 +93,8 @@ struct Profile {
     tray: bool,
     /// It was said once where the app has gone.
     tray_known: bool,
+    /// Look for new versions.
+    updates: bool,
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Known {
@@ -111,6 +114,7 @@ impl Default for Profile {
             language: String::new(),
             tray: true,
             tray_known: false,
+            updates: true,
         }
     }
 }
@@ -272,6 +276,7 @@ struct App {
     pointers: theme::Pointers,
     profile: Profile,
     note: Option<(String, Instant)>,
+    news: update::News,
     waker: Waker,
     switch: Option<PathBuf>,
     epoch: u64,
@@ -324,6 +329,7 @@ impl App {
             second: true,
             profile,
             note: None,
+            news: update::News::new(),
             waker,
             switch: None,
             epoch: safe.epoch(),
@@ -640,6 +646,7 @@ impl App {
             self.safe.lock();
             self.safe.clip.lock().unwrap().clear()
         }
+        self.updates(&ctx);
         self.toast(ui);
         self.pointers.apply(&ctx);
         if self.finding.is_some() || self.trying.is_some() || self.testing.is_some() {
