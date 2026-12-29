@@ -5,6 +5,8 @@ impl App {
     pub(super) fn dialogs(&mut self, ctx: &Context, o: Option<&mut Open>) {
         let Some(d) = self.dialog.clone() else { return };
         let done = match (d, o) {
+            (Dialog::Health, Some(o)) => self.report(ctx, o),
+            (Dialog::Import, Some(o)) => self.preview(ctx, o),
             (Dialog::Settings, _) => self.settings(ctx),
             (Dialog::Vault, Some(o)) => self.vault(ctx, o),
             (Dialog::Password, Some(o)) => self.password(ctx, o),
@@ -145,6 +147,7 @@ impl App {
                 ui.set_width(width);
                 ui.label(short(o.vault.path()));
                 hint(ui, &o.vault.protection());
+                self.vault_switch(ui,o);
                 let full = *o.vault.access() == wyrmvault_core::Access::Full;
                 let b = btn(icons::KEY_ROUND, "Masterpasswort ändern", Tone::Plain).width(width);
                 if ui.add_enabled(full, b).clicked() {
@@ -161,18 +164,9 @@ impl App {
                         self.find(|| Strength::fitting().ok().map(Found::Strength))
                     }
                 }
+                self.tools(ui,o,width,full);
                 self.second_factor(ui, o, width, full);
-                Self::caption(ui, "Sicherung");
-                hint(
-                    ui,
-                    "Eine verschlüsselte Kopie, zum Beispiel für einen Stick. Sie braucht dasselbe Masterpasswort.",
-                );
-                let b = btn(icons::SAVE, "Kopie speichern", Tone::Plain).width(width);
-                if ui.add_enabled(!o.vault.dirty(), b).clicked() {
-                    let day = wyrmvault_core::when_file(std::time::SystemTime::now());
-                    let name = format!("{head} {}.kdbx", &day[..10]);
-                    self.find(move || ask::ask(ask::What::NewVault, documents(), &name).map(Found::Copy))
-                }
+                self.backups(ui,o,width,&head);
                 Self::caption(ui, "Frühere Fassungen");
                 hint(
                     ui,
@@ -182,6 +176,87 @@ impl App {
             })
         });
         closed
+    }
+
+    fn vault_switch(&mut self, ui: &mut Ui, o: &Open) {
+        if self.profile.vaults.len() > 1 {
+            let enabled =
+                o.edit.is_none() && !o.saving && !o.vault.dirty() && self.finding.is_none();
+            ui.add_enabled_ui(enabled, |ui| {
+                choice(ui, "switch", t("Anderer Tresor"), |ui| {
+                    for k in &self.profile.vaults {
+                        if k.path != o.vault.path()
+                            && ui.selectable_label(false, short(&k.path)).clicked()
+                        {
+                            self.switch = Some(k.path.clone());
+                        }
+                    }
+                });
+            });
+        }
+    }
+    fn tools(&mut self, ui: &mut Ui, o: &mut Open, width: f32, full: bool) {
+        let check = btn(icons::SHIELD_CHECK, "Passwortcheck", Tone::Plain).width(width);
+        if ui.add_enabled(o.edit.is_none(), check).clicked() {
+            o.report = Some(health::Report::start(o.vault.clone()));
+            self.dialog = Some(Dialog::Health);
+        }
+        let import = btn(icons::ARCHIVE, "CSV importieren", Tone::Plain).width(width);
+        if ui
+            .add_enabled(
+                full && !o.saving && !o.vault.dirty() && o.edit.is_none() && self.finding.is_none(),
+                import,
+            )
+            .clicked()
+        {
+            self.find(|| {
+                ask::ask(ask::What::Csv, documents(), "").map(|p| Found::Import(import::read(&p)))
+            })
+        }
+    }
+    fn backups(&mut self, ui: &mut Ui, o: &Open, width: f32, head: &str) {
+        Self::caption(ui, "Sicherung");
+        let last = self
+            .profile
+            .vaults
+            .iter()
+            .find(|k| k.path == o.vault.path())
+            .and_then(|k| k.backup)
+            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0));
+        if let Some(last) = last {
+            ui.label(tf(
+                "Letzte Kopie: {}",
+                &[&last
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()],
+            ));
+        }
+        if last.is_none_or(|ts| chrono::Utc::now() - ts > chrono::Duration::days(30)) {
+            callout(
+                ui,
+                icons::ARCHIVE,
+                look().gold,
+                "Keine neue Kopie in den letzten 30 Tagen.",
+            );
+        }
+        hint(
+                    ui,
+                    "Eine verschlüsselte Kopie, zum Beispiel für einen Stick. Sie braucht dasselbe Masterpasswort.",
+                );
+        let b = btn(icons::SAVE, "Kopie speichern", Tone::Plain).width(width);
+        if ui.add_enabled(!o.vault.dirty(), b).clicked() {
+            let day = wyrmvault_core::when_file(std::time::SystemTime::now());
+            let name = format!("{head} {}.kdbx", &day[..10]);
+            self.find(move || ask::ask(ask::What::NewVault, documents(), &name).map(Found::Copy))
+        }
+        let check = btn(icons::SHIELD_CHECK, "Sicherung prüfen", Tone::Plain).width(width);
+        if ui
+            .add_enabled(self.testing.is_none() && self.finding.is_none(), check)
+            .clicked()
+        {
+            self.find(|| ask::ask(ask::What::Vault, documents(), "").map(Found::Verify))
+        }
     }
     fn second_factor(&mut self, ui: &mut Ui, o: &mut Open, width: f32, full: bool) {
         Self::caption(ui, "Zweiter Faktor");
@@ -250,7 +325,7 @@ impl App {
     }
     fn versions(&mut self, ui: &mut Ui, o: &mut Open) {
         // From the disk only now and then, not with every frame.
-        let id = Id::unique("versions");
+        let id = Id::unique("versions").with(o.vault.path());
         type Kept = (Instant, Vec<wyrmvault_core::Version>);
         let kept = ui.data(|d| d.get_temp::<Kept>(id));
         let fresh = kept.filter(|k| k.0.elapsed() < Duration::from_secs(1));
@@ -332,11 +407,12 @@ impl App {
                     .to_string_lossy()
                     .into_owned();
                 let known = Known {
+                    backup: None,
                     path: to,
                     key: self.key.clone(),
                 };
                 self.profile.vaults.insert(1, known);
-                self.profile.vaults.truncate(5);
+                self.profile.vaults.truncate(20);
                 self.profile.save();
                 self.say(tf("Wiederhergestellt als {}", &[&name]))
             }

@@ -135,6 +135,31 @@ impl Vault {
             group: e.parent().id().uuid(),
         })
     }
+    pub fn attach(&mut self, id: Uuid, name: &str, data: Vec<u8>) -> Result<()> {
+        self.may_write()?;
+        if data.len() > 8 << 20 {
+            return Err(Error::TooMuch);
+        }
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(Error::Unreadable);
+        }
+        if self.entry(id)?.attachment_by_name(name).is_some() {
+            return Err(Error::Exists);
+        }
+        let mut entry = self
+            .db
+            .entry_mut(EntryId::from_uuid(id))
+            .ok_or(Error::Gone)?;
+        entry.add_attachment(name, Value::protected(data));
+        entry.times.last_modification = Some(Times::now());
+        self.rev += 1;
+        Ok(())
+    }
+    pub fn extract(&self, id: Uuid, name: &str, to: &std::path::Path) -> Result<()> {
+        let entry = self.entry(id)?;
+        let file = entry.attachment_by_name(name).ok_or(Error::Gone)?;
+        crate::store::copy(file.data.get(), to)
+    }
     pub fn extras(&self, id: Uuid) -> Result<Vec<Extra>> {
         let e = self.entry(id)?;
         let known = |n: &str| fields::KNOWN_FIELDS.contains(&n) || n == fields::OTP;

@@ -11,6 +11,9 @@ pub struct Edit {
 }
 /// Everything that has to be gone after locking.
 pub struct Open {
+    pub batch: Option<import::Batch>,
+    pub report: Option<health::Report>,
+    session: Arc<()>,
     pub vault: Vault,
     pub items: Vec<Item>,
     pub groups: Vec<GroupLine>,
@@ -33,6 +36,9 @@ pub struct Shown {
 impl Open {
     pub fn new(vault: Vault) -> Self {
         let mut o = Self {
+            session: Arc::new(()),
+            batch: None,
+            report: None,
             vault,
             items: vec![],
             groups: vec![],
@@ -48,6 +54,7 @@ impl Open {
     }
     /// After every change.
     pub fn read(&mut self) {
+        self.report = None;
         self.items = self.vault.items();
         self.groups = self.vault.groups();
         if let Some(id) = self.shown.as_ref().map(|s| s.id) {
@@ -93,9 +100,16 @@ impl Open {
         if e.draft.title.trim().is_empty() {
             e.draft.title = t("Ohne Titel").into()
         }
-        let id = match e.id {
-            Some(id) => self.vault.change(id, &e.draft).map(|_| id)?,
-            None => self.vault.add(&e.draft)?,
+        let result = match e.id {
+            Some(id) => self.vault.change(id, &e.draft).map(|_| id),
+            None => self.vault.add(&e.draft),
+        };
+        let id = match result {
+            Ok(id) => id,
+            Err(err) => {
+                self.edit = Some(e);
+                return Err(err);
+            }
         };
         self.read();
         self.show(id);
@@ -110,6 +124,7 @@ struct Idle {
 }
 #[derive(Clone)]
 pub struct Safe {
+    epoch: Arc<std::sync::atomic::AtomicU64>,
     pub slot: Slot,
     idle: Arc<Mutex<Idle>>,
     /// Messages for the window.
@@ -121,6 +136,7 @@ pub struct Safe {
 impl Safe {
     pub fn new(waker: Waker) -> Self {
         let s = Self {
+            epoch: Default::default(),
             slot: Default::default(),
             idle: Arc::new(Mutex::new(Idle {
                 last: Instant::now(),
@@ -157,13 +173,23 @@ impl Safe {
     pub fn is_open(&self) -> bool {
         self.slot.lock().unwrap().is_some()
     }
-    pub fn put(&self, v: Vault) {
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn put(&self, v: Vault, epoch: u64) {
         self.awake();
-        *self.slot.lock().unwrap() = Some(Open::new(v))
+        let mut slot = self.slot.lock().unwrap();
+        if self.epoch() == epoch && slot.is_none() {
+            *slot = Some(Open::new(v))
+        }
     }
     /// Gone at once. What is not in the file yet is written afterwards.
     pub fn lock(&self) {
-        let taken = self.slot.lock().unwrap().take();
+        let taken = {
+            let mut slot = self.slot.lock().unwrap();
+            self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            slot.take()
+        };
         let Some(mut o) = taken else { return };
         let ctx = self.waker.lock().unwrap().clone();
         if let Some(ctx) = ctx {
@@ -184,7 +210,10 @@ impl Safe {
                     "Dein Stand liegt jetzt daneben: {}",
                     &[&p.file_name().unwrap_or_default().to_string_lossy()],
                 ),
-                Err(_) => t("Die letzte Änderung ist verloren.").into(),
+                Err(_) => match o.vault.rescue_to(&profile_dir().join("recovery")) {
+                    Ok(path) => tf("Rettungskopie: {}", &[&short(&path)]),
+                    Err(_) => t("Die letzte Änderung ist verloren.").into(),
+                },
             };
             let text = format!("{}. {text}", t(&why.to_string()));
             notes.lock().unwrap().push(text.clone());
@@ -198,15 +227,16 @@ impl Safe {
     }
     /// In the background, `o` is what lies in the slot.
     pub fn save(&self, o: &mut Open) {
-        if !o.vault.dirty() || o.saving {
+        if !o.vault.dirty() || o.saving || o.trouble.is_some() {
             return;
         }
         (o.saving, o.trouble) = (true, None);
+        let session = o.session.clone();
         let (v, me) = (o.vault.clone(), self.clone());
         self.job(move || {
             let done = v.save();
             let mut slot = me.slot.lock().unwrap();
-            if let Some(o) = &mut *slot {
+            if let Some(o) = slot.as_mut().filter(|o| Arc::ptr_eq(&session, &o.session)) {
                 o.saving = false;
                 match done {
                     // There may be more by now.
@@ -221,6 +251,7 @@ impl Safe {
     /// Another program has written: takes its state, ours remains beside it.
     pub fn take_theirs(&self, o: &mut Open) {
         o.saving = true;
+        let session = o.session.clone();
         let (v, me) = (o.vault.clone(), self.clone());
         self.job(move || {
             let beside = match v.dirty() {
@@ -229,7 +260,12 @@ impl Safe {
             };
             let new = beside.and_then(|b| Ok((b, v.reopen()?)));
             let mut slot = me.slot.lock().unwrap();
-            if let Some(o) = &mut *slot {
+            if let Some(o) = slot.as_mut().filter(|o| Arc::ptr_eq(&session, &o.session)) {
+                if o.vault.revision() != v.revision() || o.edit.is_some() {
+                    o.saving = false;
+                    o.trouble = Some(Error::Changed);
+                    return;
+                }
                 match new {
                     Ok((beside, new)) => {
                         *o = Open::new(new);
@@ -255,12 +291,19 @@ impl Safe {
         let Some(o) = slot.as_ref().filter(|o| !o.saving) else {
             return;
         };
+        let session = o.session.clone();
         let (v, me) = (o.vault.clone(), self.clone());
         self.job(move || {
             if v.untouched() != Ok(false) {
                 return;
             }
-            if let Some(o) = &mut *me.slot.lock().unwrap() {
+            if let Some(o) = me
+                .slot
+                .lock()
+                .unwrap()
+                .as_mut()
+                .filter(|o| Arc::ptr_eq(&session, &o.session))
+            {
                 // Nothing of ours is at stake, and nobody is writing.
                 match o.vault.dirty() || o.edit.is_some() || o.saving {
                     true => o.trouble = Some(Error::Changed),
@@ -283,4 +326,56 @@ impl Safe {
             self.clip.lock().unwrap().finish()
         }
     }
+}
+
+#[test]
+fn old_reload_must_not_replace_new_vault() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let make = |name: &str| {
+        Vault::create(
+            &dir.join(name),
+            "synthetic sample",
+            None,
+            name,
+            wyrmvault_core::Strength {
+                memory: 1 << 20,
+                rounds: 1,
+            },
+        )
+        .unwrap()
+    };
+    let a = make("alpha.kdbx");
+    let b = make("beta.kdbx");
+    let current = b.path().to_owned();
+    let safe = Safe {
+        epoch: Default::default(),
+        slot: Default::default(),
+        idle: Arc::new(Mutex::new(Idle {
+            last: Instant::now(),
+            limit: Duration::from_secs(300),
+        })),
+        notes: Default::default(),
+        jobs: Default::default(),
+        clip: Arc::new(Mutex::new(clip::Clip::new())),
+        waker: Default::default(),
+    };
+    let expired = safe.epoch();
+    safe.lock();
+    safe.put(a.clone(), expired);
+    assert!(!safe.is_open());
+    safe.put(a, safe.epoch());
+    {
+        let mut slot = safe.slot.lock().unwrap();
+        safe.take_theirs(slot.as_mut().unwrap());
+        // Model vault A closing and B opening before the job can publish.
+        drop(slot.take());
+        *slot = Some(Open::new(b));
+    }
+    let job = safe.jobs.lock().unwrap().pop().unwrap();
+    job.join().unwrap();
+    assert_eq!(
+        safe.slot.lock().unwrap().as_ref().unwrap().vault.path(),
+        current
+    );
 }

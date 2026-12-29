@@ -8,6 +8,8 @@ Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerä
 
 > **In Arbeit, noch nicht für echte Passwörter.** Die App läuft auf Linux und ist gegen KeePassXC geprüft. Es fehlen fertige Downloads, Tests auf Windows und macOS und eine unabhängige Sicherheitsprüfung. Was geprüft ist, steht in [docs/STATUS.md](docs/STATUS.md).
 
+[Chrome-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, CSV-Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
+
 ## So geht es
 
 1. **Tresor anlegen:** Masterpasswort wählen. Die App sagt dir, ob es stark genug ist.

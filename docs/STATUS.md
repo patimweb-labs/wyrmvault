@@ -71,3 +71,12 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - YubiKey als zweiter Faktor: möglich, braucht ein Gerät zum Testen.
 - Anzeige, wann zuletzt eine Sicherung gemacht wurde.
 - Pakete, Signaturen, unabhängige Sicherheitsprüfung.
+
+## Lokaler Ausbau
+
+- Der Passwortcheck bewertet Stärke und Wiederverwendung lokal. Der Jahreshinweis bezieht sich auf den letzten Änderungszeitpunkt des gesamten Eintrags. Die Liste enthält nur auffällige Einträge.
+- Der Tresorwechsel sperrt die aktuelle Datei. Bis zu 20 zuletzt geöffnete Pfade werden im lokalen Profil geführt. Die Sicherungserinnerung berücksichtigt nur Kopien, die in dieser App auf diesem Gerät erstellt wurden. Die Prüfung versucht, die gewählte KDBX-Datei mit den aktuellen Schlüsseln zu öffnen.
+- Bei Fehlern während des Sperrens versucht die App eine verschlüsselte Rettungskopie neben dem Tresor und danach im Profil unter `recovery/`. Ohne beschreibbaren Speicherplatz können Änderungen verloren gehen.
+- UTF-8-CSV mit Komma, Kopfzeile und maximal 5.000 Datensätzen bzw. 4 MiB. Getestet mit synthetischen Bitwarden- und 1Password-Spalten. Titel, Benutzername, Passwort, URL, Notiz, Favorit und kompatible TOTP-Angaben werden je nach vorhandenen Spalten übernommen. Zusatzfelder, Ordner, Karten und Anhänge werden nicht migriert. Der Import erstellt nach Bestätigung eine neue Gruppe CSV, auch bei erneutem Import. Die unverschlüsselte Quelldatei bleibt bestehen.
+- Anhänge bis 8 MiB je neuer Datei. Der Export schreibt eine unverschlüsselte Datei an einen selbst gewählten Ort und überschreibt keine vorhandene Datei.
+- [Browser-Einrichtung](../browser/README.md). Linux mit Chrome for Testing, separatem Profil, Xvfb und synthetischer HTTPS-Seite bis einschließlich Formularausfüllung geprüft. Firefox, Windows und macOS sowie externe Sicherheitsprüfung stehen aus.

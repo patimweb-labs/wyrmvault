@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "WyrmVault",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4RaLllBzLJfdTPNtsSngC9yRqG+Qj6ERmkoKbNqipG81X43R5fDFa+t/sbO/oRzBh7iAAsPfLDIa2rtg+ZmPOjEajSDGWXFjmrqsUQtheyHSzPE+DzoG7GO7huZy5GqWoDrSo9piSVPSnYnNIxpd5aooveqRhNHO/Qlekdqa4vfo6Xob5bJV8OCVrBh9o0dD8d2h48T/2lLJBhKfvSz2P9/ij8e/gPeWd6Sy0pm1j6K+vHXmyMtQvXKuuxLg2yVVlbCRoxOoIhubMDa1uScA5Z6diVs/osSmRt6rHxJFedtukXjhprJUq3erCeMng/JpMIJHYOdEfYu3fGj7xvDVvQIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "commands": {"_execute_action":{"suggested_key":{"default":"Alt+Shift+V"}}},
+  "action": {"default_popup": "popup.html", "default_icon": "icon.png"},
+  "icons": {"128": "icon.png"},
+  "background": {"service_worker": "worker.js"}
+}

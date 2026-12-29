@@ -1,10 +1,13 @@
 //! WyrmVault: keeps passwords in a file that belongs to you.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod ask;
+mod browser;
 mod clip;
 mod dialogs;
+mod health;
 #[allow(dead_code)]
 mod icons;
+mod import;
 #[allow(dead_code)]
 mod lang;
 mod life;
@@ -95,6 +98,8 @@ struct Known {
     path: PathBuf,
     /// Where the key file was, never what is in it.
     key: Option<PathBuf>,
+    #[serde(default)]
+    backup: Option<i64>,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -173,6 +178,9 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     ask::shield();
+    if browser::requested() {
+        return browser::run();
+    }
     let in_tray = first.as_ref().is_some_and(|a| a == "--tray");
     if let Some(p) = first.filter(|_| !in_tray) {
         hand_over(Path::new(&p))
@@ -210,10 +218,14 @@ enum Page {
 }
 /// From threads that wait for a dialog.
 enum Found {
+    Import(Result<import::Batch, Error>),
+    Attach(Uuid, Result<(String, Vec<u8>), Error>),
+    Extract(Uuid, String, PathBuf),
     Vault(PathBuf),
     New(PathBuf),
     Key(PathBuf),
     Copy(PathBuf),
+    Verify(PathBuf),
     /// Where the second factor shall lie.
     NewKey(PathBuf),
     KeyCopy(PathBuf),
@@ -229,6 +241,8 @@ enum Filter {
 }
 #[derive(PartialEq, Clone)]
 enum Dialog {
+    Import,
+    Health,
     Settings,
     Vault,
     Password,
@@ -259,6 +273,8 @@ struct App {
     profile: Profile,
     note: Option<(String, Instant)>,
     waker: Waker,
+    switch: Option<PathBuf>,
+    epoch: u64,
     safe: Safe,
     dialog: Option<Dialog>,
     finding: Option<mpsc::Receiver<Option<Found>>>,
@@ -309,6 +325,8 @@ impl App {
             profile,
             note: None,
             waker,
+            switch: None,
+            epoch: safe.epoch(),
             safe,
             dialog: None,
             finding: None,
@@ -381,6 +399,15 @@ impl App {
     }
     /// Also without a window.
     fn mind(&mut self) {
+        let epoch = self.safe.epoch();
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.trying = None;
+            self.finding = None;
+            self.testing = None;
+            self.tested.clear();
+            self.wipe();
+        }
         let notes = std::mem::take(&mut *self.safe.notes.lock().unwrap());
         if let Some(n) = notes.into_iter().last() {
             self.say(n)
@@ -388,9 +415,58 @@ impl App {
         if let Some(Ok(f)) = self.finding.as_ref().map(|f| f.try_recv()) {
             self.finding = None;
             match f {
+                Some(Found::Import(result)) => {
+                    let slot = self.safe.slot.clone();
+                    if let Some(o) = slot.lock().unwrap().as_mut() {
+                        match result {
+                            Ok(batch) => {
+                                o.batch = Some(batch);
+                                self.dialog = Some(Dialog::Import)
+                            }
+                            Err(e) => self.say(t(&e.to_string()).into()),
+                        }
+                    };
+                }
+                Some(Found::Attach(id, result)) => {
+                    let slot = self.safe.slot.clone();
+                    if let Some(o) = slot.lock().unwrap().as_mut() {
+                        match result.and_then(|(name, data)| o.vault.attach(id, &name, data)) {
+                            Ok(()) => o.read(),
+                            Err(e) => self.say(t(&e.to_string()).into()),
+                        }
+                    };
+                }
+                Some(Found::Extract(id, name, to)) => {
+                    let slot = self.safe.slot.clone();
+                    let done = slot
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|o| o.vault.extract(id, &name, &to));
+                    self.told(done, "Anhang gespeichert")
+                }
                 Some(Found::Vault(p)) => self.choose(p),
                 Some(Found::New(p)) => self.file = Some(p),
                 Some(Found::Key(p)) => self.key = Some(p),
+                Some(Found::Verify(p)) => {
+                    if let Some(v) = self
+                        .safe
+                        .slot
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|o| o.vault.clone())
+                    {
+                        let (tx, rx) = mpsc::channel();
+                        let w = self.waker.clone();
+                        std::thread::spawn(move || {
+                            let r = v.check_copy(&p);
+                            let _ = tx.send((p, r));
+                            wake(&w);
+                        });
+                        self.testing = Some(rx);
+                    }
+                }
                 Some(Found::Copy(p)) => self.keep_copy(p),
                 Some(Found::NewKey(p)) => self.new_key(p),
                 Some(Found::KeyCopy(p)) => {
@@ -432,13 +508,18 @@ impl App {
                     self.remember(&v);
                     self.filter = Filter::All;
                     self.tested.clear();
-                    self.safe.put(v)
+                    self.safe.put(v, self.epoch)
                 }
                 Err(e) => self.failed = Some(e),
             }
         }
         if let Some(Ok(r)) = self.testing.as_ref().map(|f| f.try_recv()) {
             self.testing = None;
+            let text = match r.1 {
+                Ok(n) => tf("{} Einträge", &[&n.to_string()]),
+                Err(e) => t(&e.to_string()).to_owned(),
+            };
+            self.say(format!("{} · {text}", short(&r.0)));
             self.tested.push(r)
         }
         self.handed();
@@ -485,17 +566,29 @@ impl App {
     }
     fn remember(&mut self, v: &Vault) {
         let path = v.path().to_owned();
+        let backup = self
+            .profile
+            .vaults
+            .iter()
+            .find(|k| k.path == path)
+            .and_then(|k| k.backup);
         self.profile.vaults.retain(|k| k.path != path);
         let key = self.key.clone();
-        self.profile.vaults.insert(0, Known { path, key });
-        self.profile.vaults.truncate(5);
+        self.profile.vaults.insert(0, Known { path, key, backup });
+        self.profile.vaults.truncate(20);
         self.profile.save()
     }
     fn keep_copy(&mut self, to: PathBuf) {
         let slot = self.safe.slot.clone();
         let done = slot.lock().unwrap().as_ref().map(|o| o.vault.copy_to(&to));
         match done {
-            Some(Ok(())) => self.say(tf("Sicherung gespeichert: {}", &[&short(&to)])),
+            Some(Ok(())) => {
+                if let Some(k) = self.profile.vaults.first_mut() {
+                    k.backup = Some(chrono::Utc::now().timestamp());
+                    self.profile.save();
+                }
+                self.say(tf("Sicherung gespeichert: {}", &[&short(&to)]))
+            }
             Some(Err(e)) => self.say(t(&e.to_string()).into()),
             None => (),
         }
@@ -538,6 +631,11 @@ impl App {
         }
         self.dialogs(&ctx, slot.as_mut());
         drop(slot);
+        if let Some(path) = self.switch.take() {
+            self.dialog = None;
+            self.choose(path);
+            lock = true;
+        }
         if lock {
             self.safe.lock();
             self.safe.clip.lock().unwrap().clear()
@@ -758,12 +856,14 @@ impl App {
                     .color(look().dim)
                     .size(13.),
             );
-            for p in others {
-                let name = p.file_stem().unwrap_or_default().to_string_lossy();
-                if entry(ui, icons::LOCK, &name, look().text) {
-                    self.choose(p)
+            ScrollArea::vertical().max_height(155.).show(ui, |ui| {
+                for p in others {
+                    let name = short(&p);
+                    if entry(ui, icons::LOCK, &name, look().text) {
+                        self.choose(p)
+                    }
                 }
-            }
+            });
         }
     }
     fn pick_vault(&mut self) {

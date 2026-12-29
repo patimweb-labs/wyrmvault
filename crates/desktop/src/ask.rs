@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 pub enum What {
+    Csv,
     Vault,
     NewVault,
     Key,
@@ -12,6 +13,7 @@ pub enum What {
 impl What {
     fn name(&self) -> &'static str {
         match self {
+            Self::Csv => "csv",
             Self::Vault => "vault",
             Self::NewVault => "new-vault",
             Self::Key => "key",
@@ -35,6 +37,7 @@ pub fn answer(mut args: impl Iterator<Item = std::ffi::OsString>) {
     let (name, d) = (name.to_string_lossy(), rfd::FileDialog::new());
     let d = d.set_directory(folder);
     let picked = match what.to_str() {
+        Some("csv") => d.add_filter("CSV", &["csv"]).pick_file(),
         Some("vault") => d.add_filter("KDBX", &["kdbx"]).pick_file(),
         Some("new-vault") => d
             .add_filter("KDBX", &["kdbx"])

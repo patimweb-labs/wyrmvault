@@ -448,7 +448,10 @@ impl App {
             );
             let b = btn(icons::REFRESH_CW, "Neu laden", Tone::Primary).width(width);
             if ui.add_enabled(!o.saving, b).clicked() {
-                let _ = o.finish_edit();
+                if let Err(e) = o.finish_edit() {
+                    self.say(t(&e.to_string()).into());
+                    return;
+                }
                 let safe = self.safe.clone();
                 safe.take_theirs(o)
             }
@@ -574,20 +577,49 @@ impl App {
                 Extra::File { name, size } => files.push((name, *size)),
             }
         }
+        if full
+            && !i.binned
+            && ui
+                .add_enabled(
+                    self.finding.is_none(),
+                    btn(icons::PAPERCLIP, "Datei anhängen", Tone::Plain),
+                )
+                .clicked()
+        {
+            let id = i.id;
+            self.find(move || {
+                let p = ask::ask(ask::What::Key, documents(), "")?;
+                let name = p.file_name()?.to_string_lossy().to_string();
+                Some(Found::Attach(
+                    id,
+                    import::bytes(&p, 8 << 20).map(|data| (name, data)),
+                ))
+            })
+        }
         if !files.is_empty() {
             Self::caption(ui, "Anhänge");
             for (name, size) in files {
                 ui.horizontal(|ui| {
-                    icon_label(ui, icons::PAPERCLIP, 15., look().mint);
+                    if ui
+                        .add_enabled(
+                            self.finding.is_none(),
+                            icon_btn(icons::SAVE, "Unverschlüsselt speichern", Tone::Ghost),
+                        )
+                        .clicked()
+                    {
+                        let id = i.id;
+                        let name = name.clone();
+                        self.find(move || {
+                            ask::ask(ask::What::NewKey, documents(), "attachment.bin")
+                                .map(|p| Found::Extract(id, name, p))
+                        })
+                    }
                     ui.add(Label::new(name.as_str()).truncate());
                     let kib = format!("{} KiB", size.div_ceil(1024));
                     ui.label(RichText::new(kib).color(look().dim).size(13.));
                 });
             }
-            hint(
-                ui,
-                "Anhänge bleiben erhalten. Öffnen kannst du sie in KeePassXC.",
-            );
+            hint(ui, "Unverschlüsselt speichern");
         }
         if !s.earlier.is_empty() {
             Self::caption(ui, "Frühere Passwörter");

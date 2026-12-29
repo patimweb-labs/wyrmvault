@@ -1,0 +1,9 @@
+body { margin:0; width:340px; background:radial-gradient(ellipse at top right,#173637,transparent 70%),#0c171e; color:#f1faf9; font:14px/1.5 system-ui,sans-serif }
+header { display:flex; align-items:center; gap:11px; font-size:19px; font-weight:650; padding:17px 20px; border-bottom:1px solid #ffffff19 }
+main { padding:21px }
+#origin { overflow-wrap:anywhere; color:#ffce7e; font-weight:600; font-size:16px }
+p { color:#bed1d9; margin:9px 0 20px }
+button { width:100%; padding:12px; font:inherit; font-weight:700; color:#092323; background:#68dcc2; border:none; border-radius:11px; cursor:pointer }
+button:hover { background:#99eedb }
+button:focus-visible { outline:2px solid #ffce7e; outline-offset:3px }
+button:disabled { opacity:.5; cursor:default }

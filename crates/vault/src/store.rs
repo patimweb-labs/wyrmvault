@@ -4,7 +4,7 @@ use keepass::config::{DatabaseVersion, KdfConfig, OuterCipherConfig};
 use keepass::{Database, DatabaseKey, db::DatabaseOpenError};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -282,6 +282,9 @@ impl Vault {
             _ => Err(Error::ReadOnly),
         }
     }
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
     pub fn dirty(&self) -> bool {
         self.rev > self.saved.load(Ordering::Acquire)
     }
@@ -382,7 +385,10 @@ impl Vault {
     }
     /// Whether an earlier version can be opened, and how much is in it.
     pub fn test(&self, v: &Version) -> Result<usize> {
-        let old = Self::load(v.path.clone(), self.key.clone())?;
+        self.check_copy(&v.path)
+    }
+    pub fn check_copy(&self, path: &Path) -> Result<usize> {
+        let old = Self::load(path.to_owned(), self.key.clone())?;
         Ok(old.items().iter().filter(|i| !i.binned).count())
     }
     /// An encrypted copy, for instance on a stick. Checked like the vault itself.
@@ -406,6 +412,18 @@ impl Vault {
         self.write(&to, None)?;
         Ok(to)
     }
+    /// Save unsaved work on another volume without changing the open vault's path.
+    pub fn rescue_to(&self, dir: &Path) -> Result<PathBuf> {
+        self.may_write()?;
+        std::fs::create_dir_all(dir).map_err(|_| Error::Write)?;
+        let name = format!(
+            "recovery-{}.kdbx",
+            getrandom::u64().map_err(|_| Error::Write)?
+        );
+        let target = dir.join(name);
+        self.write(&target, None)?;
+        Ok(target)
+    }
     /// Everything is written and read back before the old file is replaced.
     fn write(&self, path: &Path, replace: Option<[u8; 32]>) -> Result<[u8; 32]> {
         let mut db = self.db.clone();
@@ -423,7 +441,7 @@ impl Vault {
         sweep(path);
         let tmp = Tmp::new(path)?;
         tmp.fill(&data)?;
-        let again = read(&tmp.0)?;
+        let again = read(tmp.0.path())?;
         let new = Database::parse(&again, self.key.get()?).map_err(|_| Error::Check)?;
         if again != data || !guard::same(&new, &db) {
             return Err(Error::Check);
@@ -452,10 +470,10 @@ impl Vault {
         versions(&self.path)
     }
 }
-fn copy(data: &[u8], to: &Path) -> Result<()> {
+pub(crate) fn copy(data: &[u8], to: &Path) -> Result<()> {
     let tmp = Tmp::new(to)?;
     tmp.fill(data)?;
-    if read(&tmp.0)? != data {
+    if read(tmp.0.path())? != data {
         return Err(Error::Check);
     }
     tmp.put(to, false)
@@ -476,7 +494,11 @@ fn shelf(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 fn versions(path: &Path) -> Vec<Version> {
-    let Ok(all) = std::fs::read_dir(shelf(path)) else {
+    let folder = shelf(path);
+    if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return vec![];
+    }
+    let Ok(all) = std::fs::read_dir(folder) else {
         return vec![];
     };
     let mut all: Vec<_> = all
@@ -484,7 +506,12 @@ fn versions(path: &Path) -> Vec<Version> {
         .filter_map(|e| {
             let m = e.metadata().ok().filter(|m| m.is_file())?;
             let path = e.path();
-            path.extension().filter(|x| *x == "kdbx")?;
+            let stem = path.file_name()?.to_str()?.strip_suffix(".kdbx")?;
+            let format = "%Y-%m-%d %H-%M-%S-%3f";
+            let time = chrono::NaiveDateTime::parse_from_str(stem, format).ok()?;
+            if time.format(format).to_string() != stem {
+                return None;
+            }
             Some(Version {
                 path,
                 when: m.modified().ok()?,
@@ -503,6 +530,9 @@ fn keep(path: &Path) -> Result<()> {
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    if shelf.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+        return Err(Error::Write);
+    }
     if !shelf.is_dir() {
         make.create(&shelf).map_err(|_| Error::Write)?
     }
@@ -531,39 +561,42 @@ fn sweep(path: &Path) {
     }
 }
 /// A file that vanishes unless it gets its name.
-struct Tmp(PathBuf);
+struct Tmp(tempfile::NamedTempFile);
 impl Tmp {
     fn new(beside: &Path) -> Result<Self> {
-        let mut r = [0; 6];
-        getrandom::fill(&mut r).map_err(|_| Error::Write)?;
-        let r: String = r.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Self(beside.with_file_name(format!(".wyrmvault-{r}.tmp"))))
+        let parent = beside.parent().ok_or(Error::Write)?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".wyrmvault-")
+            .suffix(".tmp")
+            .tempfile_in(parent)
+            .map_err(|_| Error::Write)?;
+        Ok(Self(tmp))
     }
     fn fill(&self, data: &[u8]) -> Result<()> {
-        let mut o = OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let mut f = o.open(&self.0).map_err(|_| Error::Write)?;
-        f.write_all(data).map_err(|_| Error::Write)?;
-        f.sync_all().map_err(|_| Error::Write)
+        let mut f = self.0.as_file();
+        f.write_all(data)
+            .and_then(|_| f.sync_all())
+            .map_err(|_| Error::Write)
     }
     fn put(self, to: &Path, replace: bool) -> Result<()> {
-        if !replace && std::fs::symlink_metadata(to).is_ok() {
-            return Err(Error::Exists);
-        }
-        std::fs::rename(&self.0, to).map_err(|_| Error::Write)?;
+        let result = if replace {
+            self.0.persist(to)
+        } else {
+            self.0.persist_noclobber(to)
+        };
+        result.map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::Exists
+            } else {
+                Error::Write
+            }
+        })?;
         // So that the new name survives a power cut.
         #[cfg(unix)]
         if let Some(d) = to.parent().and_then(|p| File::open(p).ok()) {
             let _ = d.sync_all();
         }
         Ok(())
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 /// Held while saving. The check for foreign changes covers other programs.

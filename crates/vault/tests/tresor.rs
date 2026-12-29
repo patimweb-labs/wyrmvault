@@ -428,6 +428,10 @@ fn a_full_disk_keeps_the_old_file() {
     assert_eq!(err(v.save()), Error::Write);
     assert_eq!(std::fs::read(&p).unwrap(), before);
     assert!(v.dirty());
+    let other = tempfile::tempdir().unwrap();
+    let rescue = v.rescue_to(other.path()).unwrap();
+    assert_eq!(Vault::open(&rescue, WORD, None).unwrap().items().len(), 400);
+    assert!(v.dirty());
     assert!(
         walk(&d)
             .iter()
@@ -597,4 +601,32 @@ fn measured() {
         let t = wyrmvault_core::measure(Strength { memory, rounds }).unwrap();
         println!("Argon2id {mib} MiB, {rounds} Runden: {t:?}");
     }
+}
+
+#[test]
+fn keep_unrelated_backup_when_purging_generated_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, mut v) = new(dir.path());
+    v.add_group(v.root(), "Beispiel").unwrap();
+    v.save().unwrap();
+    let imported = v.versions()[0].path.with_file_name("manuelle-kopie.kdbx");
+    std::fs::copy(p, &imported).unwrap();
+    v.forget_versions().unwrap();
+    assert!(imported.is_file());
+}
+
+#[test]
+fn encrypted_attachment_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, mut v) = new(tmp.path());
+    let id = v.add(&draft(&v, "demo", "test")).unwrap();
+    let sample = b"synthetic attachment";
+    v.attach(id, "sample.txt", sample.to_vec()).unwrap();
+    assert_eq!(v.attach(id, "sample.txt", vec![2]), Err(Error::Exists));
+    v.save().unwrap();
+    let opened = Vault::open(&p, WORD, None).unwrap();
+    let target = tmp.path().join("export.txt");
+    opened.extract(id, "sample.txt", &target).unwrap();
+    assert!(opened.extract(id, "sample.txt", &target).is_err());
+    assert_eq!(std::fs::read(target).unwrap(), sample);
 }
