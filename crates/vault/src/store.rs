@@ -35,6 +35,17 @@ pub enum Error {
     Gone,
     Otp,
     Qr,
+    /// Between the devices.
+    Code,
+    Address,
+    Offline,
+    NotThere,
+    Refused,
+    Later,
+    TooBig,
+    Server,
+    Forged,
+    OtherKey,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -57,6 +68,18 @@ impl std::fmt::Display for Error {
             Self::Otp => "Das ist kein Schlüssel für Authenticator-Codes",
             Self::Qr => "Kein QR-Code für Authenticator-Codes gefunden",
             Self::Gone => "Den Eintrag gibt es nicht mehr",
+            Self::Code => "Der Verbindungscode stimmt nicht",
+            Self::Address => "Das ist keine Adresse mit https",
+            Self::Offline => "Der Server ist nicht erreichbar",
+            Self::NotThere => "Dieser Tresor liegt nicht auf dem Server",
+            Self::Refused => "Das Kennwort des Servers stimmt nicht",
+            Self::Later => "Zu viele Versuche. Probiere es in einer Minute noch einmal",
+            Self::TooBig => "Der Tresor ist dem Server zu groß",
+            Self::Server => "Der Server antwortet nicht richtig",
+            Self::Forged => "Die Daten vom Server sind beschädigt oder gefälscht",
+            Self::OtherKey => {
+                "Auf dem Server gilt ein anderes Masterpasswort oder eine andere Schlüsseldatei"
+            }
         })
     }
 }
@@ -136,13 +159,21 @@ pub struct Version {
 /// How many earlier states are kept.
 const KEPT: usize = 20;
 
+/// Masterpassword and second factor.
 #[derive(Clone)]
-struct Key {
+pub struct Key {
     password: Zeroizing<String>,
     file: Option<Zeroizing<Vec<u8>>>,
 }
 impl Key {
-    fn new(password: &str, file: Option<&Path>) -> Result<Self> {
+    /// With what is in the key file.
+    pub fn from_parts(password: &str, file: Option<Vec<u8>>) -> Self {
+        Self {
+            password: Zeroizing::new(password.into()),
+            file: file.map(Zeroizing::new),
+        }
+    }
+    pub fn new(password: &str, file: Option<&Path>) -> Result<Self> {
         let file = file.map(|p| read(p).map(Zeroizing::new)).transpose();
         Ok(Self {
             password: Zeroizing::new(password.into()),
@@ -166,7 +197,9 @@ impl Key {
 pub struct Vault {
     path: PathBuf,
     pub(crate) db: Database,
-    key: Key,
+    pub(crate) key: Key,
+    /// Until the vault is locked. Another device may still use them.
+    former: Vec<Key>,
     /// Of the file as it was read or written last. Held while writing.
     seen: Arc<Mutex<[u8; 32]>>,
     access: Access,
@@ -220,6 +253,7 @@ impl Vault {
             path: path.into(),
             db,
             key,
+            former: vec![],
             seen: Default::default(),
             access: Access::Full,
             rev: 1,
@@ -237,12 +271,70 @@ impl Vault {
     }
     fn load(path: PathBuf, key: Key) -> Result<Self> {
         let data = read(&path)?;
-        guard::header(&data)?;
+        Self::parse(path, &data, key)
+    }
+    /// The state of another device, with any key that is known here.
+    pub fn sibling(&self, data: &[u8], other: Option<&Key>) -> Result<Self> {
+        let mut last = Error::Password;
+        for key in [&self.key].into_iter().chain(&self.former).chain(other) {
+            match Self::parse(self.path.clone(), data, key.clone()) {
+                Err(Error::Password) => last = Error::Password,
+                r => return r,
+            }
+        }
+        Err(last)
+    }
+    /// What lies in the file, if it is still ours.
+    pub fn file_bytes(&self) -> Result<Vec<u8>> {
+        let data = read(&self.path)?;
+        if sum(&data) != *self.seen() {
+            return Err(Error::Changed);
+        }
+        Ok(data)
+    }
+    /// Without a file, as in the browser. The app that wrote it has made sure
+    /// that nothing gets lost.
+    pub fn from_bytes(data: &[u8], key: Key) -> Result<Self> {
+        guard::header(data)?;
+        let db = Database::parse(data, key.get()?).map_err(why)?;
+        if !matches!(db.config.version, DatabaseVersion::KDB4(_)) {
+            return Err(Error::Library);
+        }
+        Ok(Self {
+            path: PathBuf::new(),
+            db,
+            key,
+            former: vec![],
+            seen: Default::default(),
+            access: Access::Full,
+            rev: 0,
+            saved: Default::default(),
+        })
+    }
+    /// The other way round. Tried with a quick key first, the real one is slow.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.may_write()?;
+        if !guard::trial(&self.db)?.1 {
+            return Err(Error::Check);
+        }
+        let mut data = vec![];
+        self.db
+            .clone()
+            .save(&mut data, self.key.get()?)
+            .map_err(|_| Error::Library)?;
+        Ok(data)
+    }
+    fn parse(path: PathBuf, data: &[u8], key: Key) -> Result<Self> {
+        // The browser has no threads and no other programs' vaults either.
+        if cfg!(target_arch = "wasm32") {
+            return Self::from_bytes(data, key);
+        }
+        guard::header(data)?;
         let (k1, k2) = (key.get()?, key.get()?);
         // Both have to calculate the key, so they do it side by side.
         let (db, xml) = std::thread::scope(|s| {
-            let xml = s.spawn(|| Database::get_xml(&mut &data[..], k1).map(Zeroizing::new));
-            (Database::parse(&data, k2), xml.join())
+            let xml = s.spawn(|| Database::get_xml(&mut &*data, k1).map(Zeroizing::new));
+            (Database::parse(data, k2), xml.join())
         });
         let db = db.map_err(why)?;
         let xml = xml.map_err(|_| Error::Damaged)?.map_err(why)?;
@@ -254,10 +346,11 @@ impl Vault {
             _ => Access::Old,
         };
         Ok(Self {
-            seen: Arc::new(Mutex::new(sum(&data))),
+            seen: Arc::new(Mutex::new(sum(data))),
             path,
             db,
             key,
+            former: vec![],
             access,
             rev: 0,
             saved: Default::default(),
@@ -340,6 +433,7 @@ impl Vault {
     /// Applies with the next saving. Earlier versions keep the old one.
     pub fn set_password(&mut self, new: &str) -> Result<()> {
         self.may_write()?;
+        self.former.push(self.key.clone());
         self.key.password = Zeroizing::new(new.into());
         self.db.meta.master_key_changed = Some(keepass::db::Times::now());
         self.rev += 1;
@@ -358,7 +452,8 @@ impl Vault {
     /// A second factor from now on, or none any more. Applies with the next saving.
     pub fn set_key_file(&mut self, file: Option<&Path>) -> Result<()> {
         self.may_write()?;
-        self.key = Key::new(&self.key.password, file)?;
+        let key = Key::new(&self.key.password, file)?;
+        self.former.push(std::mem::replace(&mut self.key, key));
         self.db.meta.master_key_changed = Some(keepass::db::Times::now());
         self.rev += 1;
         Ok(())
@@ -470,6 +565,13 @@ impl Vault {
         versions(&self.path)
     }
 }
+/// A file that must not exist yet, for a vault that came from elsewhere.
+pub fn put_new(data: &[u8], to: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(Error::Exists);
+    }
+    copy(data, to)
+}
 pub(crate) fn copy(data: &[u8], to: &Path) -> Result<()> {
     let tmp = Tmp::new(to)?;
     tmp.fill(data)?;
@@ -526,7 +628,7 @@ fn versions(path: &Path) -> Vec<Version> {
 /// Puts a copy of the present file on the shelf.
 fn keep(path: &Path) -> Result<()> {
     let shelf = shelf(path);
-    #[cfg_attr(windows, allow(unused_mut))]
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);

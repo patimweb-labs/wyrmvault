@@ -1,4 +1,4 @@
-# Stand · 29.12.2026, Version 0.2.0
+# Stand · 30.12.2026, Version 0.3.0
 
 Alles mit erfundenen Daten auf einem Linux-Rechner geprüft (Fedora 45, Rust 1.100). Referenz ist KeePassXC 2.8.0 in einem Container ohne Netz.
 
@@ -8,13 +8,13 @@ Alles mit erfundenen Daten auf einem Linux-Rechner geprüft (Fedora 45, Rust 1.1
 | V1 Offline-Tresor | fertig |
 | V2 Vertraulichkeit | Linux geprüft, Windows und macOS offen |
 | V3 Wiederherstellung | fertig, frisches Gerät offen |
-| V4 Sync | nicht begonnen |
+| V4 Sync | Linux und Chromium geprüft, andere Systeme und Browser offen |
 | V5 Freigabe | unabhängige Prüfung offen |
 
 ## Pakete und Updates in 0.2.0
 
 - Setup, DMG, DEB und RPM. Die Updateliste und die Prüfsummen sind mit Ed25519 signiert, dazu kommt ein Herkunftsnachweis von GitHub.
-- Die Suche nach Updates ist die einzige Netzverbindung der App: eine Anfrage an GitHub, ohne Angaben zum Tresor, abschaltbar. Hinweise auf Updates erscheinen nur bei gesperrtem Tresor, damit ein Neustart nichts unterbricht.
+- Suche nach Updates: eine Anfrage an GitHub, ohne Angaben zum Tresor, abschaltbar. Hinweise auf Updates erscheinen nur bei gesperrtem Tresor, damit ein Neustart nichts unterbricht.
 - Am Format und an der Verschlüsselung hat sich nichts geändert. KDBX 4.1 nutzt AES-256 und Argon2id ohne Schlüsseltausch, ein Quantencomputer hilft dagegen nach heutigem Stand nicht entscheidend.
 
 ## Prüfen
@@ -29,6 +29,38 @@ WYRMVAULT_VOLL=/pfad cargo test -p wyrmvault-core --test tresor a_full_disk -- -
 cargo test -p wyrmvault-core --test tresor -- --ignored --exact locking_clears_the_memory --nocapture
 cargo test --release -p wyrmvault-core --test tresor measured -- --ignored --nocapture
 ```
+
+## V4 · Abgleich, Server und Webseite
+
+```bash
+cargo test -p wyrmvault-core --test abgleich     # Zusammenführen, auch zufällige Tage
+cargo test -p wyrmvault-sync -p wyrmvault-server # Hülle, Regeln des Servers
+cargo test -p wyrmvault two_devices              # zwei App-Kerne gegen den echten Server
+# Webseite im echten Browser, PLAYWRIGHT und CHROME zeigen auf Modul und Programm
+WYRMVAULT_KENNWORT=zum-testen-1234 WYRMVAULT_DATEN=/tmp/wv cargo run -p wyrmvault-server --bin wyrmvault-server
+cargo run -p wyrmvault-server --example probe -- http://localhost:8080 zum-testen-1234 ORDNER
+node crates/server/tests/seite.cjs http://localhost:8080 CODE ORDNER/Probe.keyx BILDER
+bash crates/web/build.sh                         # Browserteil neu bauen
+```
+
+| Abnahme | Ergebnis |
+| --- | --- |
+| Zwei Geräte ändern offline denselben Eintrag | beide Fassungen auf beiden Geräten, auch im echten Fenster |
+| Änderung gegen Löschung | Änderung bleibt |
+| Drittes Gerät mit altem Stand, zurückgespielte alte Datei | nichts Neueres geht verloren |
+| Parallele Uploads | genau einer gewinnt, der andere führt zusammen |
+| Serverausfall | App arbeitet weiter, zeigt „Noch nicht abgeglichen“ und holt nach |
+| Falscher Zugang | 404 wie bei unbekanntem Tresor |
+| Serversicherung ohne lokale Dateien | in neues Volume gespielt, mit Code, Passwort und Schlüsseldatei geöffnet |
+| Uhr eines Geräts geht eine Stunde vor | Gelöschtes bleibt gelöscht |
+| Anderes Masterpasswort | anderes Gerät fragt einmal danach |
+
+- Webseite in Chromium: Öffnen 0,8 s, Speichern 0,75 s bei 256 MiB und 4 Runden. Kein Passwort und kein Code in den Anfragen an den Server.
+- Container: 85 MB, schreibgeschützt, ohne Rechte, Benutzer 10001, etwa 2 MB Arbeitsspeicher im Leerlauf.
+- Gefunden und behoben: Die Bibliothek hängte bei jedem Zusammenführen dieselben früheren Fassungen noch einmal an, wenn sie in derselben Sekunde entstanden.
+- **Nicht geprüft:** Firefox, Safari und Browser auf echten Telefonen, echte Geräte über das Internet, Windows und macOS von Hand, lange Laufzeit, sehr große Tresore.
+- **Noch nicht in Betrieb:** Der Server läuft bisher nur im Test. Der Deploy startet von Hand und braucht vorher die `.env` auf dem Server und eine Adresse mit HTTPS.
+- **Grenzen:** kein Teilen mit anderen, einzelne Geräte lassen sich nicht aussperren. Anhänge lassen sich auf der Webseite nur herunterladen. Die Chrome-Erweiterung spricht weiter nur mit der App.
 
 ## V0 · Format
 

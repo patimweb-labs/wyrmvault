@@ -1,0 +1,22 @@
+[package]
+name = "wyrmvault-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Talks to the server. The page in the browser does that by itself.
+client = ["dep:ureq"]
+
+[dependencies]
+base64 = "0.22"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom.workspace = true
+hex.workspace = true
+hkdf = "0.12"
+sha2.workspace = true
+ureq = { version = "3", optional = true }
+wyrmvault-core.workspace = true
+zeroize.workspace = true

@@ -84,20 +84,29 @@ fn work(b: &[u8]) -> Result<()> {
     bounded(memory, MOST_MEMORY)?;
     bounded(memory.checked_mul(rounds).ok_or(Error::TooMuch)?, MOST_WORK)
 }
-/// Names of everything that would be missing after saving. No values: these
-/// names are shown and may end up in a screenshot.
-pub fn losses(xml: &[u8], db: &Database) -> Result<Vec<String>> {
+fn trial_key() -> DatabaseKey {
+    DatabaseKey::new().with_password("x")
+}
+/// Writes everything and reads it again, and says whether it is still the same.
+pub fn trial(db: &Database) -> Result<(Vec<u8>, bool)> {
     let mut copy = db.clone();
     let _ = copy.upgrade();
     // Only read again right away, so it needs no protection.
     copy.config.kdf_config = KdfConfig::Aes { rounds: 1 };
-    let key = || DatabaseKey::new().with_password("x");
     let mut out = vec![];
-    copy.save(&mut out, key()).map_err(|_| Error::Library)?;
-    let again = Database::parse(&out, key()).map_err(|_| Error::Library)?;
-    let written = Database::get_xml(&mut &out[..], key()).map_err(|_| Error::Library)?;
+    copy.save(&mut out, trial_key())
+        .map_err(|_| Error::Library)?;
+    let again = Database::parse(&out, trial_key()).map_err(|_| Error::Library)?;
+    let whole = same(&again, &copy);
+    Ok((out, whole))
+}
+/// Names of everything that would be missing after saving. No values: these
+/// names are shown and may end up in a screenshot.
+pub fn losses(xml: &[u8], db: &Database) -> Result<Vec<String>> {
+    let (out, whole) = trial(db)?;
+    let written = Database::get_xml(&mut &out[..], trial_key()).map_err(|_| Error::Library)?;
     let mut lost = vec![];
-    if !same(&again, &copy) {
+    if !whole {
         lost.push("KeePassFile".to_owned())
     }
     let read =
@@ -160,6 +169,10 @@ pub fn same(a: &Database, b: &Database) -> bool {
         })
 }
 fn alike(a: &EntryRef, b: &EntryRef) -> bool {
+    a.id() == b.id() && a.times == b.times && content(a, b)
+}
+/// What somebody wrote into an entry, wherever and whenever that was.
+pub fn content(a: &EntryRef, b: &EntryRef) -> bool {
     let files = |e: &EntryRef| {
         let all = e
             .attachments_named()
@@ -169,9 +182,8 @@ fn alike(a: &EntryRef, b: &EntryRef) -> bool {
         all
     };
     a.fields == b.fields
-        && a.id() == b.id()
         && files(a) == files(b)
-        && (&a.autotype, &a.tags, &a.times) == (&b.autotype, &b.tags, &b.times)
+        && (&a.autotype, &a.tags) == (&b.autotype, &b.tags)
         && (&a.custom_data, a.icon(), &a.override_url)
             == (&b.custom_data, b.icon(), &b.override_url)
         && (&a.foreground_color, &a.background_color, a.quality_check)

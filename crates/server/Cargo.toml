@@ -1,0 +1,22 @@
+[package]
+name = "wyrmvault-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+getrandom.workspace = true
+hex.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+ureq = "3"
+wyrmvault-core.workspace = true
+wyrmvault-sync = { workspace = true, features = ["client"] }

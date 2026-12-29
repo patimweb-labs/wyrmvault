@@ -33,6 +33,17 @@ impl App {
                 }
                 closed || sure
             }
+            (Dialog::Connect, Some(o)) => self.connect(ctx, o),
+            (Dialog::Disconnect, Some(o)) => {
+                let text = "Der Tresor wird vom Server gelöscht und bleibt auf deinen Geräten. Alte Verbindungscodes gelten danach nicht mehr.";
+                let yes = "Abgleich beenden";
+                let (closed, sure) = self.sure(ctx, icons::SERVER, yes, text, yes);
+                if sure {
+                    let safe = self.safe.clone();
+                    safe.disconnect(o)
+                }
+                closed || sure
+            }
             (Dialog::Discard, Some(o)) => {
                 let text = "Deine Änderung an diesem Eintrag ist noch nicht gespeichert.";
                 let yes = "Verwerfen";
@@ -47,8 +58,8 @@ impl App {
         };
         if done {
             self.dialog = match self.dialog {
-                Some(Dialog::Versions) => Some(Dialog::Vault),
-                Some(Dialog::Password | Dialog::Factor) => {
+                Some(Dialog::Versions | Dialog::Disconnect) => Some(Dialog::Vault),
+                Some(Dialog::Password | Dialog::Factor | Dialog::Connect) => {
                     self.wipe();
                     Some(Dialog::Vault)
                 }
@@ -166,6 +177,7 @@ impl App {
                 }
                 self.tools(ui,o,width,full);
                 self.second_factor(ui, o, width, full);
+                self.sync_section(ui, o, width, full);
                 self.backups(ui,o,width,&head);
                 Self::caption(ui, "Frühere Fassungen");
                 hint(

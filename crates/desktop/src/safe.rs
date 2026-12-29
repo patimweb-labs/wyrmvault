@@ -13,7 +13,11 @@ pub struct Edit {
 pub struct Open {
     pub batch: Option<import::Batch>,
     pub report: Option<health::Report>,
-    session: Arc<()>,
+    pub(super) session: Arc<()>,
+    /// To other devices, if there is a server.
+    pub sync: Option<sync::Sync>,
+    /// While it is being put there for the first time, and why not.
+    pub connecting: Option<Result<(), Error>>,
     pub vault: Vault,
     pub items: Vec<Item>,
     pub groups: Vec<GroupLine>,
@@ -39,6 +43,8 @@ impl Open {
             session: Arc::new(()),
             batch: None,
             report: None,
+            sync: sync::Sync::of(&vault),
+            connecting: None,
             vault,
             items: vec![],
             groups: vec![],
@@ -131,11 +137,12 @@ pub struct Safe {
     pub notes: Arc<Mutex<Vec<String>>>,
     jobs: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub clip: Arc<Mutex<clip::Clip>>,
-    waker: Waker,
+    pub(super) waker: Waker,
 }
 impl Safe {
-    pub fn new(waker: Waker) -> Self {
-        let s = Self {
+    /// Without anybody who watches the computer.
+    pub(super) fn quiet(waker: Waker) -> Self {
+        Self {
             epoch: Default::default(),
             slot: Default::default(),
             idle: Arc::new(Mutex::new(Idle {
@@ -146,7 +153,10 @@ impl Safe {
             jobs: Default::default(),
             clip: Arc::new(Mutex::new(clip::Clip::new())),
             waker,
-        };
+        }
+    }
+    pub fn new(waker: Waker) -> Self {
+        let s = Self::quiet(waker);
         let me = s.clone();
         watch::start(move |why| match why {
             watch::Why::Away => {
@@ -159,6 +169,8 @@ impl Safe {
                 drop(i);
                 if over {
                     me.lock()
+                } else if let Some(o) = me.slot.lock().unwrap().as_mut() {
+                    me.sync(o, false)
                 }
             }
         });
@@ -199,12 +211,15 @@ impl Safe {
         }
         // Better a half finished entry than a lost password.
         o.rescue_edit();
-        if !o.vault.dirty() {
+        let full = *o.vault.access() == wyrmvault_core::Access::Full;
+        if !o.vault.dirty() && (o.sync.is_none() || !full) {
             return;
         }
         let notes = self.notes.clone();
         self.job(move || {
-            let Err(why) = o.vault.save() else { return };
+            let Err(why) = o.vault.save() else {
+                return sync::farewell(o);
+            };
             let text = match o.vault.save_beside() {
                 Ok(p) => tf(
                     "Dein Stand liegt jetzt daneben: {}",
@@ -240,7 +255,10 @@ impl Safe {
                 o.saving = false;
                 match done {
                     // There may be more by now.
-                    Ok(()) => me.save(o),
+                    Ok(()) => {
+                        me.save(o);
+                        me.sync(o, true)
+                    }
                     Err(e) => o.trouble = Some(e),
                 }
             }
@@ -348,18 +366,7 @@ fn old_reload_must_not_replace_new_vault() {
     let a = make("alpha.kdbx");
     let b = make("beta.kdbx");
     let current = b.path().to_owned();
-    let safe = Safe {
-        epoch: Default::default(),
-        slot: Default::default(),
-        idle: Arc::new(Mutex::new(Idle {
-            last: Instant::now(),
-            limit: Duration::from_secs(300),
-        })),
-        notes: Default::default(),
-        jobs: Default::default(),
-        clip: Arc::new(Mutex::new(clip::Clip::new())),
-        waker: Default::default(),
-    };
+    let safe = Safe::quiet(Default::default());
     let expired = safe.epoch();
     safe.lock();
     safe.put(a.clone(), expired);

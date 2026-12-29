@@ -20,6 +20,24 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+  web:
+    # Der Teil für den Browser liegt fertig gebaut im Repository. Hier zeigt
+    # sich, dass er wirklich aus diesem Quelltext stammt.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with:
+          tool: wasm-bindgen@0.2.131
+      - run: |
+          mkdir before
+          cp crates/server/seite/vault.js before/
+          gzip -dc crates/server/seite/vault_bg.wasm.gz > before/vault.wasm
+          bash crates/web/build.sh
+          cmp before/vault.js crates/server/seite/vault.js
+          gzip -dc crates/server/seite/vault_bg.wasm.gz | cmp before/vault.wasm -
   pruefen:
     # Gitea hat keine Runner für Windows und macOS.
     if: github.server_url == 'https://github.com'

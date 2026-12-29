@@ -1,0 +1,35 @@
+# Einstellungen stehen in .env (Vorlage: .env.example).
+services:
+  wyrmvault:
+    build:
+      context: .
+      args:
+        JOBS: "${WYRMVAULT_BAU_JOBS:-2}"
+    image: wyrmvault-server:local
+    container_name: wyrmvault
+    init: true
+    restart: unless-stopped
+    environment:
+      WYRMVAULT_KENNWORT: "${WYRMVAULT_KENNWORT:?Bitte in .env setzen}"
+      WYRMVAULT_GROESSE_MB: "${WYRMVAULT_GROESSE_MB:-32}"
+      WYRMVAULT_FASSUNGEN: "${WYRMVAULT_FASSUNGEN:-30}"
+      WYRMVAULT_WEBSEITE: "${WYRMVAULT_WEBSEITE:-1}"
+    ports:
+      # Nur für den Proxy davor, der HTTPS mitbringt. Ohne HTTPS öffnet kein
+      # Browser einen Tresor, und die App weigert sich.
+      - "${WYRMVAULT_ADRESSE:-127.0.0.1:8097}:8080/tcp"
+    volumes:
+      # Verschlüsselte Tresore. Dieses Volume gehört in die Sicherung.
+      - daten:/daten
+    mem_limit: "${WYRMVAULT_RAM:-384m}"
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  daten:

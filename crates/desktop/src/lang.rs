@@ -118,6 +118,7 @@ mod tests {
             include_str!("list.rs"),
             include_str!("dialogs.rs"),
             include_str!("safe.rs"),
+            include_str!("sync.rs"),
             include_str!("life.rs"),
             include_str!("update.rs"),
             include_str!("widgets.rs"),

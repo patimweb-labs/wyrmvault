@@ -19,12 +19,23 @@ Kopieren nur auf Aktion. Nach 20 Sekunden und beim Sperren nur den eigenen unver
 
 ## Optionaler Abgleich
 
-Ein Benutzer mit mehreren Geräten pro Tresor. Eigener Server über HTTPS mit TLS 1.3 auf TCP 443, authentifizierte Geräte über OIDC mit PKCE und MFA. Serverseitig Besitzer und Gerätesitzung für jede Anfrage prüfen. SQLite für Versionen und verschlüsselte Dateien im Pilot mit expliziter Größenquote. Keine serverseitige Suche. Betreiber kann Größe, Zeitpunkte und Zugriffsmuster sehen.
+Die Datei auf dem Gerät bleibt die Grundlage. Der Server bewahrt nur verschlüsselte Fassungen auf und vergleicht, ob jemand schneller war. Eine Person mit mehreren Geräten je Tresor, kein Teilen.
 
-1. GET /v1/vaults/{id} liefert verschlüsselte Datei mit starker ETag-Kennung. Client hält die zuletzt bestätigte Basisversion lokal. Erste Anlage nur mit If-None-Match: *.
-2. PUT nur mit passendem If-Match. Vergleich und neue Version in einer Transaktion. Bei veralteter Basis HTTP 412 und beide Fassungen erhalten. Bei Netzwerkabbruch letzten bestätigten Stand prüfen, bevor erneut gesendet wird.
-3. Konflikte lokal entsperrt nach Eintrags-ID vergleichen. Bei Änderung gegen Löschung, geänderten Masterpasswörtern oder unbekannten Feldern keine automatische Zusammenführung. Erst beide Kopien sichern, bewusst eine Fassung wählen oder Änderungen manuell übertragen. Ergebnis wieder mit Versionsprüfung hochladen.
-4. Unerwartete Rücksprünge gegenüber lokal bekanntem Stand melden. Ein neuer Client kann allein aus einer gültigen Datei deren Aktualität nicht beweisen. Externe versionierte Sicherungen behalten. Geräteentzug stoppt künftige Synchronisation. Bereits heruntergeladene Kopien bleiben lesbar, wenn das zugehörige Passwort bekannt ist. Bei Verlust betroffene Zugänge wechseln.
+**Verbindungscode.** `https://server/#1.…` enthält 32 Byte Zufall und eine Prüfsumme. Daraus entstehen mit HKDF-SHA256 drei getrennte Werte: die Kennung des Tresors, das Zugangswort und der Schlüssel der zweiten Hülle (XChaCha20-Poly1305). Der Server kennt nur die Kennung und den Hash des Zugangsworts. Den Teil hinter `#` schicken Browser nicht mit. Der Code liegt verschlüsselt im Tresor selbst.
+
+**Hülle.** Sie bindet Kennung und Versionsnummer ein und füllt auf 16 KiB auf. Ein gefälschter, vertauschter oder umnummerierter Stand fällt auf. Der Betreiber sieht ungefähre Größe, Zeitpunkte und IP-Adressen.
+
+**Ablauf.** `GET`, `PUT` und `DELETE` auf `/v1/tresor/{id}`. Schreiben geht nur mit `If-Match` auf die letzte bekannte Fassung, sonst kommt 412 und die App führt zuerst zusammen. Das Anlegen braucht zusätzlich das Serverkennwort. Fremder Zugang und unbekannter Tresor sehen gleich aus (404).
+
+**Zusammenführen.** Nur auf dem Gerät, bei offenem Tresor, gegen den letzten gemeinsamen Stand und nicht nach der Uhr. Nur eine Seite geändert: Diese gilt. Beide geändert: Die zweite Fassung wird ein eigener Eintrag „(andere Fassung)“. Änderung gegen Löschung: Die Änderung bleibt. Geht die Prüfung danach nicht auf, bleibt der eigene Stand als Datei daneben liegen.
+
+**Reihenfolge.** Erst wird lokal gespeichert, dann gesendet. Der gemeinsame Stand wird erst vermerkt, wenn er hier auf der Platte ist. Liefert der Server etwas Älteres als bekannt, gewinnt nichts still: Die App bringt den neueren Stand zurück. Ein neues Gerät kann das Alter nicht erkennen.
+
+**Neues Masterpasswort oder neue Schlüsseldatei.** Andere Geräte fragen einmal danach. Frühere Fassungen auf dem Server öffnen noch mit dem alten, bis sie verdrängt sind. Bei Verdacht „Abgleich beenden“ und neu verbinden.
+
+**Webseite.** Derselbe Kern als WebAssembly in einem eigenen Worker, ohne fremde Quellen, mit strenger Inhaltsrichtlinie. Der Code bleibt nur auf Wunsch im Browser. Wer den Server übernimmt, kann die Seite selbst austauschen.
+
+**Anders als geplant:** kein OIDC und keine SQLite. Der Code ersetzt das Konto, eine Datei je Fassung die Datenbank. Einzelne Geräte lassen sich deshalb nicht aussperren, nur alle zusammen.
 
 Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation](https://keepass.info/help/base/security.html).
 
@@ -35,7 +46,7 @@ Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation
 - **Authenticator-Codes** (RFC 6238) für andere Konten sind entgegen dem ersten Plan enthalten, im selben Feld wie bei KeePassXC. Passwort und Code liegen dann im selben Tresor. Wer beides trennen will, nimmt für die wichtigsten Konten ein anderes Gerät.
 - **Speicher:** Ein eigener Speicherverwalter überschreibt alles, was irgendein Teil des Programms freigibt. Auf Linux und macOS verbietet der Prozess das Auslesen durch andere Programme desselben Benutzers und Speicherabbilder. Dateidialoge laufen deshalb in einem eigenen Prozess ohne Zugriff auf den Tresor.
 - **Sperren** hängt nicht am Fenster: Ein eigener Thread nimmt den Tresor weg, auch wenn hinter dem Sperrbildschirm nichts mehr gezeichnet wird.
-- **Masterpasswort öffnen per Authenticator-App** ist nur mit Server sinnvoll: Der hält einen Teil des Schlüssels zurück, bis der Code stimmt, und begrenzt die Versuche. Das gehört zur Etappe Sync.
+- **Masterpasswort öffnen per Authenticator-App** gibt es nicht. Es wäre nur sinnvoll, wenn der Server einen Teil des Schlüssels zurückhält, und dann ginge ohne ihn nichts.
 
 ## Wogegen WyrmVault nicht schützt
 
@@ -43,4 +54,6 @@ Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation
 - Ein erratbares oder anderswo benutztes Masterpasswort ohne zweiten Faktor.
 - Auslagerungsdatei und Ruhezustand auf Platten ohne Verschlüsselung.
 - Kopien in Verlauf oder Cloud der Zwischenablage, wenn ein fremdes Programm die Bitte um Ausschluss übergeht.
+- Einen übernommenen Server, wenn der Tresor im Browser geöffnet wird.
+- Einen Verbindungscode in falschen Händen. Damit lässt sich der Stand auf dem Server löschen und am Masterpasswort raten.
 - Frühere Fassungen und Sicherungen, die noch mit einem alten, bekannten Schlüssel öffnen.

@@ -20,3 +20,9 @@ zxcvbn.workspace = true
 
 [dev-dependencies]
 qrcode.workspace = true
+
+# In the browser: random numbers and the time come from there.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom4 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }

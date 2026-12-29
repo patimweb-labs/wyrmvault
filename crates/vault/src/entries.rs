@@ -146,10 +146,8 @@ impl Vault {
         if self.entry(id)?.attachment_by_name(name).is_some() {
             return Err(Error::Exists);
         }
-        let mut entry = self
-            .db
-            .entry_mut(EntryId::from_uuid(id))
-            .ok_or(Error::Gone)?;
+        self.keep_state(id);
+        let mut entry = self.db.entry_mut(EntryId::from_uuid(id)).unwrap();
         entry.add_attachment(name, Value::protected(data));
         entry.times.last_modification = Some(Times::now());
         self.rev += 1;
@@ -159,6 +157,11 @@ impl Vault {
         let entry = self.entry(id)?;
         let file = entry.attachment_by_name(name).ok_or(Error::Gone)?;
         crate::store::copy(file.data.get(), to)
+    }
+    pub fn attachment(&self, id: Uuid, name: &str) -> Result<Vec<u8>> {
+        let entry = self.entry(id)?;
+        let file = entry.attachment_by_name(name).ok_or(Error::Gone)?;
+        Ok(file.data.get().clone())
     }
     pub fn extras(&self, id: Uuid) -> Result<Vec<Extra>> {
         let e = self.entry(id)?;
@@ -224,6 +227,21 @@ impl Vault {
         if self.db.group(GroupId::from_uuid(d.group)).is_none() {
             return Err(Error::Gone);
         }
+        self.keep_state(id);
+        let mut e = self.db.entry_mut(EntryId::from_uuid(id)).unwrap();
+        put(&mut e, d);
+        e.times.last_modification = Some(Times::now());
+        if e.as_ref().parent().id().uuid() != d.group {
+            let _ = e.move_to(GroupId::from_uuid(d.group));
+            e.times.location_changed = Some(Times::now());
+        }
+        // Dropped versions may have been the last ones with their attachment.
+        self.db.remove_unused_attachments();
+        self.rev += 1;
+        Ok(())
+    }
+    /// Puts the present state of an entry into its history.
+    fn keep_state(&mut self, id: Uuid) {
         let most = self.db.meta.history_max_items.unwrap_or(10);
         let mut e = self.db.entry_mut(EntryId::from_uuid(id)).unwrap();
         let mut before: Entry = (*e).clone();
@@ -238,16 +256,6 @@ impl Vault {
         let mut h = History::default();
         all.into_iter().rev().for_each(|x| h.add_entry(x));
         e.history = Some(h);
-        put(&mut e, d);
-        e.times.last_modification = Some(Times::now());
-        if e.as_ref().parent().id().uuid() != d.group {
-            let _ = e.move_to(GroupId::from_uuid(d.group));
-            e.times.location_changed = Some(Times::now());
-        }
-        // Dropped versions may have been the last ones with their attachment.
-        self.db.remove_unused_attachments();
-        self.rev += 1;
-        Ok(())
     }
     /// Into the bin first, from there for good. True if it is gone now.
     pub fn delete(&mut self, id: Uuid) -> Result<bool> {

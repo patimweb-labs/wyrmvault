@@ -147,8 +147,13 @@ impl App {
                 let text = match (o.saving, o.vault.dirty()) {
                     (true, _) => "Wird gespeichert",
                     (_, true) => "Nicht gespeichert",
-                    _ if Self::may(o) => "Gespeichert",
-                    _ => "Schreibgeschützt",
+                    _ if !Self::may(o) => "Schreibgeschützt",
+                    _ => match &o.sync {
+                        None => "Gespeichert",
+                        Some(s) if s.paused || s.trouble.is_some() => "Noch nicht abgeglichen",
+                        Some(s) if s.done => "Abgeglichen",
+                        _ => "Wird abgeglichen",
+                    },
                 };
                 ui.label(RichText::new(t(text)).color(look().dim).size(12.5));
             });

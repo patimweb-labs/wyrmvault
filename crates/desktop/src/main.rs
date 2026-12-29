@@ -14,6 +14,7 @@ mod life;
 mod list;
 mod safe;
 mod shell;
+mod sync;
 #[allow(dead_code)]
 mod theme;
 mod update;
@@ -219,6 +220,8 @@ fn free_key() -> PathBuf {
 enum Page {
     Unlock,
     Create,
+    /// From the server.
+    Join,
 }
 /// From threads that wait for a dialog.
 enum Found {
@@ -252,6 +255,9 @@ enum Dialog {
     Password,
     /// Give up the second factor.
     Factor,
+    /// To a server, and away from it.
+    Connect,
+    Disconnect,
     Group(Option<Uuid>, String),
     /// All earlier versions.
     Versions,
@@ -295,6 +301,9 @@ struct App {
     typed: [Zeroizing<String>; 2],
     /// The one until now, before changing it.
     old: Zeroizing<String>,
+    /// The way to a vault on a server.
+    code: Zeroizing<String>,
+    server: String,
     filter: Filter,
     letters: Letters,
     words: usize,
@@ -340,6 +349,8 @@ impl App {
             failed: None,
             typed: Default::default(),
             old: Default::default(),
+            code: Default::default(),
+            server: String::new(),
             filter: Filter::All,
             letters: Default::default(),
             words: 6,
@@ -402,6 +413,7 @@ impl App {
     fn wipe(&mut self) {
         self.typed = Default::default();
         self.old = Default::default();
+        self.code = Default::default();
     }
     /// Also without a window.
     fn mind(&mut self) {
@@ -738,6 +750,7 @@ impl App {
                 match self.page {
                     Page::Unlock => self.unlock(ui, width),
                     Page::Create => self.create(ui, width),
+                    Page::Join => self.join(ui, width),
                 }
                 ui.add_space(8.);
                 let more = btn(icons::SETTINGS_2, "Einstellungen", Tone::Ghost).width(width);
@@ -778,6 +791,10 @@ impl App {
             let b = btn(icons::FOLDER_OPEN, "Vorhandenen Tresor öffnen", Tone::On).width(width);
             if ui.add(b).clicked() {
                 self.pick_vault()
+            }
+            let b = btn(icons::SERVER, "Vom eigenen Server holen", Tone::Plain).width(width);
+            if ui.add(b).clicked() {
+                self.begin_join()
             }
             return;
         };
@@ -853,6 +870,10 @@ impl App {
             {
                 self.begin_create()
             }
+            let b = btn(icons::SERVER, "Vom eigenen Server holen", Tone::Ghost);
+            if ui.add(b).clicked() {
+                self.begin_join()
+            }
         });
         let others: Vec<_> = self.profile.vaults.iter().map(|k| k.path.clone()).collect();
         let others: Vec<_> = others.into_iter().filter(|p| *p != file).collect();
@@ -887,6 +908,29 @@ impl App {
         let at = self.key.as_ref().and_then(|k| k.parent());
         at.map(Path::to_owned).unwrap_or_else(profile_dir)
     }
+    fn begin_join(&mut self) {
+        self.begin_create();
+        (self.page, self.key) = (Page::Join, None)
+    }
+    /// Where a new file goes.
+    fn place(&mut self, ui: &mut Ui) {
+        let file = self.file.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = icon_btn(icons::FOLDER_OPEN, "Speicherort ändern", Tone::Plain);
+                if ui.add(b).clicked() {
+                    let (at, name) = (file.parent().map(Path::to_owned), file.file_name());
+                    let name = name.unwrap_or_default().to_string_lossy().into_owned();
+                    let at = at.unwrap_or_else(documents);
+                    self.find(move || ask::ask(ask::What::NewVault, at, &name).map(Found::New))
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    icon_label(ui, icons::LOCK, 18., look().gold);
+                    ui.add(Label::new(short(&file)).truncate())
+                });
+            })
+        });
+    }
     fn begin_create(&mut self) {
         self.wipe();
         let free = |n: u32| {
@@ -905,21 +949,7 @@ impl App {
         ui.label(title("Neuen Tresor anlegen", 26.));
         ui.add_space(8.);
         let file = self.file.clone().unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = icon_btn(icons::FOLDER_OPEN, "Speicherort ändern", Tone::Plain);
-                if ui.add(b).clicked() {
-                    let (at, name) = (file.parent().map(Path::to_owned), file.file_name());
-                    let name = name.unwrap_or_default().to_string_lossy().into_owned();
-                    let at = at.unwrap_or_else(documents);
-                    self.find(move || ask::ask(ask::What::NewVault, at, &name).map(Found::New))
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    icon_label(ui, icons::LOCK, 18., look().gold);
-                    ui.add(Label::new(short(&file)).truncate())
-                });
-            })
-        });
+        self.place(ui);
         self.new_password(ui, width);
         ui.add_space(6.);
         switch(ui, &mut self.second, "Zweiter Faktor: Schlüsseldatei");
