@@ -2,8 +2,9 @@
 import init, { Login, Web, code, letters, offer, phrase, score, otp_code, ticket } from './vault.js';
 
 const ready = init();
-let web, where, pass;
-const HERE = self.location.origin;
+let web, where, pass, made;
+/// Die Erweiterung sagt, welcher Server es ist. Für die Webseite ist es ihrer.
+let HERE = self.location.origin;
 
 class Trouble extends Error {}
 const SAYS = {
@@ -16,7 +17,7 @@ const SAYS = {
 async function call(path, method, headers, body, says = {}) {
   let r;
   try {
-    r = await fetch(`v1/${path}`, { method, headers, body, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(60000) });
+    r = await fetch(`${HERE}/v1/${path}`, { method, headers, body, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(60000) });
   } catch { throw new Trouble('Der Server ist nicht erreichbar'); }
   if (r.ok || r.status === 304 || r.status === 412) return r;
   throw new Trouble(says[r.status] ?? SAYS[r.status] ?? 'Der Server antwortet nicht richtig');
@@ -82,7 +83,9 @@ async function sync() {
 const DO = {
   stand: async () => (await call('stand', 'GET')).json(),
   invitation: async ({ token }) => (await call('einladung', 'GET', { 'x-wyrmvault-einladung': token })).json(),
-  async signin({ name, password, key }) {
+  async signin({ server, name, password, key }) {
+    if (server) HERE = server;
+    if (key) key = new Uint8Array(key);
     const l = new Login(name, password);
     const r = await call('anmelden', 'POST', { authorization: l.pass() }, undefined, { 401: 'Benutzername oder Masterpasswort stimmt nicht' });
     const link = l.code(HERE, await r.text());
@@ -117,6 +120,21 @@ const DO = {
   invite: async ({ name }) => `${HERE}/#e.${await (await rule('einladung', 'POST', about(name), { 400: 'Der Benutzername braucht mindestens zwei Zeichen, nur Buchstaben, Ziffern und . _ - @ +' })).text()}`,
   uninvite: async ({ id }) => { await rule('einladung', 'DELETE', { 'x-wyrmvault-einladung': id }); },
   dismiss: async ({ name }) => { await rule('konten', 'DELETE', about(name)); },
+  logins: ({ origin }) => JSON.parse(web.logins(origin)),
+  login({ id, origin }) {
+    if (!DO.logins({ origin }).includes(id)) throw new Trouble('Dieser Eintrag gehört zu einer anderen Seite');
+    const { user, password } = DO.one({ id });
+    return { user, password };
+  },
+  passkeys: ({ wish, origin }) => JSON.parse(web.passkeys(JSON.stringify(wish), origin)),
+  /// Die Seite erfährt erst davon, wenn er auf dem Server liegt. Klappt das nicht
+  /// gleich, bleibt es beim nächsten Versuch derselbe.
+  async make({ wish, origin, entry }) {
+    if (made?.for !== wish.challenge) made = { for: wish.challenge, proof: web.make_passkey(JSON.stringify(wish), origin, entry) };
+    await sync();
+    return JSON.parse(made.proof);
+  },
+  use: ({ wish, origin, entry }) => JSON.parse(web.use_passkey(JSON.stringify(wish), origin, entry)),
   folders: () => JSON.parse(web.folders()),
   async share({ group, name }) {
     const id = web.share(group, name);

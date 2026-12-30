@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use wyrmvault_core::generator::{self, Letters};
-use wyrmvault_core::{Draft, Error, Extra, Key, Strength, Uuid, Vault, otp, when};
+use wyrmvault_core::{Draft, Error, Extra, Key, Strength, Uuid, Vault, otp, passkey, when};
 use wyrmvault_sync::{Account, Common, Link, name_of, number};
 
 #[global_allocator]
@@ -172,6 +172,13 @@ pub fn otp_code(link: &str, unix: f64) -> String {
         Some(c) => json(&(c.digits.to_string(), c.left, c.period)),
         None => "null".into(),
     }
+}
+fn wanted(wish: &str, origin: &str) -> Answer<(passkey::Wish, String)> {
+    let w: passkey::Wish = serde_json::from_str(wish)?;
+    let site = w
+        .site(origin)
+        .filter(|_| w.fine() && origin.starts_with("https://"));
+    Ok((w, site.ok_or(Error::Library)?))
 }
 #[wasm_bindgen]
 pub struct Web {
@@ -400,6 +407,37 @@ impl Web {
                 .map(|(w, p)| (w.map(when).unwrap_or_default(), p.to_string()))
                 .collect(),
         }))
+    }
+    /// The entries that fit to a page, best first.
+    pub fn logins(&self, origin: &str) -> String {
+        let all = self.vault.logins(origin).into_iter();
+        json(&all.map(|i| i.id.to_string()).collect::<Vec<_>>())
+    }
+    /// For which site a page wants a passkey, whether there is one already, and
+    /// which entries fit.
+    pub fn passkeys(&self, wish: &str, origin: &str) -> Answer<String> {
+        let (w, site) = wanted(wish, origin)?;
+        let (known, all) = self.vault.fitting(&w, &site);
+        let all = all.iter().map(|i| i.id.to_string());
+        Ok(json(&(site, known, all.collect::<Vec<_>>())))
+    }
+    /// Has to reach the server before the page gets the answer.
+    pub fn make_passkey(
+        &mut self,
+        wish: &str,
+        origin: &str,
+        entry: Option<String>,
+    ) -> Answer<String> {
+        let (w, _) = wanted(wish, origin)?;
+        let (p, proof) = passkey::make(&w, origin)?;
+        let entry = entry.map(|e| id(&e)).transpose()?;
+        self.vault.add_passkey(entry, &p)?;
+        Ok(json(&proof))
+    }
+    pub fn use_passkey(&self, wish: &str, origin: &str, entry: &str) -> Answer<String> {
+        let (w, _) = wanted(wish, origin)?;
+        let p = self.vault.passkey(id(entry)?).ok_or(Error::Gone)?;
+        Ok(json(&passkey::sign(&w, origin, &p)?))
     }
     pub fn file(&self, entry: &str, name: &str) -> Answer<Vec<u8>> {
         Ok(self.vault.attachment(id(entry)?, name)?)

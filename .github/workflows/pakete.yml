@@ -83,6 +83,9 @@ jobs:
           done
           # Installieren, starten, wieder entfernen.
           bash packaging/probe.sh dist
+          # Die Browser-Erweiterung. Die für Firefox kann noch nicht alles.
+          python3 browser/package.py
+          rm -r dist/WyrmVault-Browser-{chrome,firefox} dist/WyrmVault-Browser-firefox.zip
       - if: runner.os == 'macOS'
         run: bash packaging/macos.sh ${{ matrix.name }}
       - if: runner.os == 'Windows'

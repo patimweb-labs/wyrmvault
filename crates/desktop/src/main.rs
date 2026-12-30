@@ -13,7 +13,6 @@ mod import;
 mod lang;
 mod life;
 mod list;
-mod passkey;
 mod safe;
 mod share;
 mod shell;

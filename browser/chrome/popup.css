@@ -1,11 +1,14 @@
-body { margin:0; width:340px; background:radial-gradient(ellipse at top right,#173637,transparent 70%),#0c171e; color:#f1faf9; font:14px/1.5 system-ui,sans-serif }
-header { display:flex; align-items:center; gap:11px; font-size:19px; font-weight:650; padding:17px 20px; border-bottom:1px solid #ffffff19 }
-main { padding:21px }
-#origin { overflow-wrap:anywhere; color:#ffce7e; font-weight:600; font-size:16px }
-p { color:#bed1d9; margin:9px 0 20px }
-label { display:flex; gap:10px; align-items:flex-start; margin-top:18px; color:#bed1d9; cursor:pointer }
-input { margin:3px 0 0; accent-color:#68dcc2 }
-button { width:100%; padding:12px; font:inherit; font-weight:700; color:#092323; background:#68dcc2; border:none; border-radius:11px; cursor:pointer }
-button:hover { background:#99eedb }
-button:focus-visible { outline:2px solid #ffce7e; outline-offset:3px }
-button:disabled { opacity:.5; cursor:default }
+html,body{height:auto}
+body{width:372px;min-height:300px;padding:18px}
+body.wide{width:auto;display:grid;place-items:center;min-height:100vh}
+body.wide #app{width:min(430px,100%)}
+#app{height:auto}
+header{display:flex;align-items:center;gap:11px}
+header img{width:34px;height:34px}
+header b{font:700 19px Spectral,serif;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site{color:var(--mint);font-weight:600;overflow-wrap:anywhere;margin:0}
+.lines{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;max-height:270px;overflow:auto;padding:0}
+.line{display:flex;gap:6px;align-items:center;background:var(--tile);border-radius:10px;padding:6px 6px 6px 13px}
+.line .grow b,.line .grow span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.line .grow span{color:var(--dim);font-size:13px}
+.line button.main{padding:6px 13px;min-height:38px}

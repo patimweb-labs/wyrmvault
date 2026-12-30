@@ -99,6 +99,7 @@ macro_rules! files {
 const FILES: &[(&str, &str, &[u8])] = files![
     "index.html" "../seite/" "text/html; charset=utf-8",
     "app.js" "../seite/" "text/javascript; charset=utf-8",
+    "teile.js" "../seite/" "text/javascript; charset=utf-8",
     "worker.js" "../seite/" "text/javascript; charset=utf-8",
     "texte.js" "../seite/" "text/javascript; charset=utf-8",
     "vault.js" "../seite/" "text/javascript; charset=utf-8",

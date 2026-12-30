@@ -3,6 +3,7 @@
 use super::*;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use wyrmvault_core::passkey;
 
 pub const CHROME: &str = "chrome-extension://jciniokbphmjgglbogfmnmdldajhjekn/";
 pub const FIREFOX: &str = "vault@wyrmtools.local";
@@ -78,22 +79,10 @@ fn reply(answer: Option<impl Serialize>) -> anyhow::Result<()> {
 /// What can be chosen: logins of this site, its passkeys, or entries that a new
 /// one fits into.
 fn choices(v: &Vault, origin: &str, want: &Want) -> Vec<wyrmvault_core::Item> {
-    let near = |url: &str, to: &str| {
-        let u = site(url).and_then(|u| url::Url::parse(&u).ok());
-        let host = u.and_then(|u| u.domain().map(str::to_owned));
-        host.is_some_and(|h| h == to || h.ends_with(&format!(".{to}")))
-    };
-    let mut all = v.items();
-    all.retain(|i| !i.binned);
     match want {
-        Want::Login => return matches(v, origin),
-        Want::Make(_, to) => all.retain(|i| near(&i.url, to) && v.passkey(i.id).is_none()),
-        Want::Sign(w, to) => all.retain(|i| {
-            let p = v.passkey(i.id).filter(|p| p.site == *to);
-            p.is_some_and(|p| w.ids.is_empty() || w.ids.contains(&p.id))
-        }),
+        Want::Login => matches(v, origin),
+        Want::Make(w, to) | Want::Sign(w, to) => v.fitting(w, to).1,
     }
-    all
 }
 fn matches(v: &Vault, origin: &str) -> Vec<wyrmvault_core::Item> {
     v.items()
@@ -265,10 +254,7 @@ impl eframe::App for Picker {
                 ui.add_space(12.);
                 if let Some((v, items)) = &self.opened {
                     let known = match &self.want {
-                        Want::Make(w, to) => {
-                            let all = v.passkeys(to);
-                            all.iter().any(|p| w.ids.contains(&p.1.id))
-                        }
+                        Want::Make(w, to) => v.fitting(w, to).0,
                         _ => false,
                     };
                     if known {

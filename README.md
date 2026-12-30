@@ -2,13 +2,13 @@
 
 # WyrmVault
 
-Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerät, ohne fremde Cloud. Auf Wunsch gleicht dein eigener Server sie zwischen Geräten und Browser ab, ohne sie lesen zu können, und du teilst einzelne Zugänge mit deiner Familie. Mit zweitem Faktor, Authenticator-Codes und Passwortgenerator. Die Datei ist im offenen KDBX-Format, KeePass und KeePassXC öffnen sie auch. Gebaut in Rust für Windows, macOS und Linux.
+Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerät, ohne fremde Cloud. Auf Wunsch gleicht dein eigener Server sie zwischen Geräten und Browser ab, ohne sie lesen zu können, und du teilst einzelne Zugänge mit deiner Familie. Mit Passkeys, Browser-Erweiterung, zweitem Faktor, Authenticator-Codes und Passwortgenerator. Die Datei ist im offenen KDBX-Format, KeePass und KeePassXC öffnen sie auch. Gebaut in Rust für Windows, macOS und Linux.
 
 ![Ein Eintrag mit Benutzername, Passwort, Authenticator-Code und früheren Passwörtern](docs/main.png)
 
 > **Frühe Version, noch nicht für echte Passwörter.** Die App läuft auf Linux und ist gegen KeePassXC geprüft. Es fehlen Tests auf Windows und macOS und eine unabhängige Sicherheitsprüfung. Was geprüft ist, steht in [docs/STATUS.md](docs/STATUS.md).
 
-[Chrome-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, CSV-Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
+[Browser-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, CSV-Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
 
 ## Installieren
 

@@ -4,7 +4,7 @@ pub mod generator;
 mod guard;
 mod merge;
 pub mod otp;
-mod passkey;
+pub mod passkey;
 mod share;
 mod store;
 mod wipe;

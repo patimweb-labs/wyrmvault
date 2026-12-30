@@ -68,7 +68,7 @@ bash crates/web/build.sh                         # Browserteil neu bauen
 - **Nicht geprüft:** Firefox, Safari und Browser auf echten Telefonen, echte Geräte über das Internet, Windows und macOS von Hand, lange Laufzeit, sehr große Tresore.
 - Ein Push auf `main` baut den Server auf dem Homeserver neu. Vorher muss dort die `.env` liegen.
 - Gefunden und behoben: Die Bibliothek liest kurze Texte in eigenen Feldern als Binärdaten zurück, wenn sie wie Base64 aussehen. Ein leerer neuer Ordner kam nicht auf den Server.
-- **Grenzen:** Einzelne Geräte lassen sich nicht aussperren. Eine Person lässt sich nur aus einem geteilten Ordner nehmen, indem er für alle endet und neu geteilt wird. Passkeys fehlen noch. Anhänge lassen sich auf der Webseite nur herunterladen. Die Chrome-Erweiterung spricht weiter nur mit der App.
+- **Grenzen:** Einzelne Geräte lassen sich nicht aussperren. Eine Person lässt sich nur aus einem geteilten Ordner nehmen, indem er für alle endet und neu geteilt wird. Anhänge lassen sich auf der Webseite nur herunterladen.
 
 ## V0 · Format
 
@@ -127,9 +127,10 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - Anhänge bis 8 MiB je neuer Datei. Der Export schreibt eine unverschlüsselte Datei an einen selbst gewählten Ort und überschreibt keine vorhandene Datei.
 - [Browser-Einrichtung](../browser/README.md). Linux mit Chrome for Testing, separatem Profil, Xvfb und synthetischer HTTPS-Seite bis einschließlich Formularausfüllung geprüft. Firefox, Windows und macOS sowie externe Sicherheitsprüfung stehen aus.
 
-## Passkeys
+## Passkeys und Browser-Erweiterung
 
-- Chromium 1254 mit eigenem Profil, Xvfb und nachgestellter HTTPS-Seite: anlegen, anmelden mit und ohne Vorgabe des Schlüssels, doppelten Passkey erkennen. Öffentlicher Schlüssel, Signatur, Domain-Hash und Herkunft mit Node nachgerechnet. KeePassXC liest die Felder.
-- `cargo test -p wyrmvault passkey` prüft Domains und Signatur, `cargo test -p wyrmvault-core --test teilen` das Teilen, `node --test browser/worker.test.cjs` die Formularregeln.
-- **Nicht geprüft:** echte Webseiten, Firefox, Windows und macOS, der Haken im Fenster der Erweiterung mit der echten Nachfrage des Browsers.
-- **Lücke:** Browser aus Flatpak und Snap können die App nicht starten. Die Erweiterung ist in keinem Store.
+- Chromium mit eigenem Profil und Bildschirm, frischem Testserver hinter HTTPS und nachgestellter Seite: einrichten mit der echten Nachfrage des Browsers, falsches Passwort, neuer Zugang, ausfüllen, Passkey anlegen und benutzen, nach dem Sperren wieder, doppelter Passkey. Signaturen mit Node nachgerechnet. Der Server sah weder Masterpasswort noch Einträge, ein Skript in der Seite bekam keine Antwort. Aufruf in [browser/README.md](../browser/README.md).
+- Der Weg über die App ohne Server mit denselben Prüfungen, KeePassXC liest die Felder.
+- `cargo test -p wyrmvault-core passkey` prüft Domains und Signatur, `--test teilen` das Teilen.
+- **Nicht geprüft:** echte Webseiten, Edge und Brave, Firefox, Windows und macOS, Browser aus Flatpak, die Bildschirmsperre.
+- **Lücken:** nicht in den Stores, deshalb Entwicklermodus und keine Updates von selbst. In Firefox nur über die App.

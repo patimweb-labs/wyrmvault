@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
+p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa", "pem"] }
+psl = "2"
+serde.workspace = true
+url = "2"
 tempfile.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
@@ -19,6 +24,7 @@ zeroize.workspace = true
 zxcvbn.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 qrcode.workspace = true
 
 # In the browser: random numbers and the time come from there.

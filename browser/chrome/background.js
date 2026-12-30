@@ -76,10 +76,39 @@ async function passkeys(on) {
   if (there.length) await api.scripting.unregisterContentScripts({ ids: there.map(p => p.id) });
   if (on && await api.permissions.contains(EVERYWHERE)) await api.scripting.registerContentScripts(PASSKEYS);
 }
+// Mit Server fragt ein eigenes Fenster der Erweiterung.
+let pending;
+async function confirmed(origin, wish) {
+  const answer = new Promise(yes => { pending = { origin, wish, yes }; });
+  const w = await api.windows.create({ url: "popup.html#ask", type: "popup", width: 440, height: 600 });
+  api.windows.onRemoved.addListener(function gone(id) {
+    if (id !== w.id) return;
+    api.windows.onRemoved.removeListener(gone);
+    pending?.yes(null);
+  });
+  try { return await answer; }
+  finally { pending = undefined; api.windows.remove(w.id).catch(() => {}); }
+}
+api.runtime.onConnect.addListener(port => {
+  if (port.name !== "ask" || !port.sender.url?.startsWith(api.runtime.getURL("popup.html")) || !pending) return port.disconnect();
+  const { origin, wish, yes } = pending;
+  port.onMessage.addListener(m => { if ("answer" in m) yes(m.answer); });
+  port.postMessage({ origin, wish });
+});
+// Bildschirm gesperrt: Tresor zu. Sonst schließt er nach einer Viertelstunde von selbst.
+api.idle?.onStateChanged.addListener(s => { if (s === "locked") api.offscreen?.closeDocument().catch(() => {}); });
+api.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (reason === "install" && api.offscreen) api.tabs.create({ url: "popup.html#start" });
+  // Nach einem Update gelten sonst noch die alten Skripte.
+  const there = await api.scripting.getRegisteredContentScripts({ ids: PASSKEYS.map(p => p.id) });
+  if (there.length) await passkeys(true);
+});
 async function passkey(ask, sender) {
   const { origin, protocol } = new URL(sender.url);
   if (sender.frameId !== 0 || protocol !== "https:" || !sender.tab?.active) return null;
-  const answer = await api.runtime.sendNativeMessage("dev.patimweb.wyrmvault", { origin, passkey: ask });
+  const { me } = await api.storage.local.get("me");
+  const answer = me ? await confirmed(origin, ask)
+    : await api.runtime.sendNativeMessage("dev.patimweb.wyrmvault", { origin, passkey: ask });
   const now = await api.tabs.get(sender.tab.id);
   return new URL(now.url).origin === origin ? answer : null;
 }
@@ -91,7 +120,7 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
     passkey(msg.passkey, sender).catch(() => null).then(respond).finally(() => { busy = false; });
     return true;
   }
-  if (sender.url === api.runtime.getURL("popup.html") && typeof msg?.passkeys === "boolean") {
+  if (sender.url?.startsWith(api.runtime.getURL("popup.html")) && typeof msg?.passkeys === "boolean") {
     passkeys(msg.passkeys).then(() => respond(true), () => respond(false));
     return true;
   }

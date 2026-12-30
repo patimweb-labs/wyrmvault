@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
-const code = fs.readFileSync(__dirname + "/chrome/worker.js","utf8");
+const code = fs.readFileSync(__dirname + "/chrome/background.js","utf8");
 const origin = "https://vault.example";
 const login = {origin,user:"sample",password:"synthetic"};
 function page(){
@@ -11,7 +11,7 @@ function page(){
     getClientRects:()=>[1],dispatchEvent:()=>{}});
   const fields=[input("text"),input("password")];
   const document={visibilityState:"visible",baseURI:origin,querySelectorAll:s=>s==="input"?fields:[]};
-  const context=vm.createContext({chrome:{runtime:{onMessage:{addListener(){}}}},top:1,self:1,
+  const context=vm.createContext({chrome:{runtime:{onMessage:{addListener(){}},onConnect:{addListener(){}},onInstalled:{addListener(){}}}},top:1,self:1,
     location:new URL(origin),URL,document,getComputedStyle:()=>({visibility:"visible",opacity:"1"}),Event});
   vm.runInContext(code,context);
   return {context,form,fields,run:arg=>context.loginForm(origin,"token",arg)};
