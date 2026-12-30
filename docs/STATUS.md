@@ -1,4 +1,4 @@
-# Stand · 30.12.2026, Version 0.3.0
+# Stand · 30.12.2026, Version 0.4.0
 
 Alles mit erfundenen Daten auf einem Linux-Rechner geprüft (Fedora 45, Rust 1.100). Referenz ist KeePassXC 2.8.0 in einem Container ohne Netz.
 
@@ -35,10 +35,12 @@ cargo test --release -p wyrmvault-core --test tresor measured -- --ignored --noc
 ```bash
 cargo test -p wyrmvault-core --test abgleich     # Zusammenführen, auch zufällige Tage
 cargo test -p wyrmvault-sync -p wyrmvault-server # Hülle, Regeln des Servers
-cargo test -p wyrmvault two_devices              # zwei App-Kerne gegen den echten Server
+cargo test -p wyrmvault-core --test teilen       # geteilte Ordner, auch zufällige Tage
+cargo test -p wyrmvault sync                     # App-Kerne gegen den echten Server
 # Webseite im echten Browser, PLAYWRIGHT und CHROME zeigen auf Modul und Programm
 WYRMVAULT_KENNWORT=zum-testen-1234 WYRMVAULT_DATEN=/tmp/wv cargo run -p wyrmvault-server --bin wyrmvault-server
 cargo run -p wyrmvault-server --example probe -- http://localhost:8080 zum-testen-1234 ORDNER
+node crates/server/tests/konten.cjs http://localhost:8080 zum-testen-1234 BILDER   # auf frischem Server
 node crates/server/tests/seite.cjs http://localhost:8080 CODE ORDNER/Probe.keyx BILDER
 bash crates/web/build.sh                         # Browserteil neu bauen
 ```
@@ -53,6 +55,11 @@ bash crates/web/build.sh                         # Browserteil neu bauen
 | Falscher Zugang | 404 wie bei unbekanntem Tresor |
 | Serversicherung ohne lokale Dateien | in neues Volume gespielt, mit Code, Passwort und Schlüsseldatei geöffnet |
 | Uhr eines Geräts geht eine Stunde vor | Gelöschtes bleibt gelöscht |
+| Registrierung | nur das erste Mal mit Serverkennwort, danach nur mit Einladung |
+| Einladung oder Ordnerlink ein zweites Mal | abgelehnt |
+| Zwei Personen ändern denselben geteilten Eintrag | beide Fassungen bei beiden |
+| 60 zufällige Folgen von Ändern, Löschen, Verschieben | gleicher Ordner bei beiden, kein getipptes Passwort verloren |
+| Teilen für alle beendet | jede Person behält eine Kopie |
 | Anderes Masterpasswort | anderes Gerät fragt einmal danach |
 
 - Webseite in Chromium: Öffnen 0,8 s, Speichern 0,75 s bei 256 MiB und 4 Runden. Kein Passwort und kein Code in den Anfragen an den Server.
@@ -60,7 +67,8 @@ bash crates/web/build.sh                         # Browserteil neu bauen
 - Gefunden und behoben: Die Bibliothek hängte bei jedem Zusammenführen dieselben früheren Fassungen noch einmal an, wenn sie in derselben Sekunde entstanden.
 - **Nicht geprüft:** Firefox, Safari und Browser auf echten Telefonen, echte Geräte über das Internet, Windows und macOS von Hand, lange Laufzeit, sehr große Tresore.
 - Ein Push auf `main` baut den Server auf dem Homeserver neu. Vorher muss dort die `.env` liegen.
-- **Grenzen:** kein Teilen mit anderen, einzelne Geräte lassen sich nicht aussperren. Anhänge lassen sich auf der Webseite nur herunterladen. Die Chrome-Erweiterung spricht weiter nur mit der App.
+- Gefunden und behoben: Die Bibliothek liest kurze Texte in eigenen Feldern als Binärdaten zurück, wenn sie wie Base64 aussehen. Ein leerer neuer Ordner kam nicht auf den Server.
+- **Grenzen:** Einzelne Geräte lassen sich nicht aussperren. Eine Person lässt sich nur aus einem geteilten Ordner nehmen, indem er für alle endet und neu geteilt wird. Passkeys fehlen noch. Anhänge lassen sich auf der Webseite nur herunterladen. Die Chrome-Erweiterung spricht weiter nur mit der App.
 
 ## V0 · Format
 

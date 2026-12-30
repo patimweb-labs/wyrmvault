@@ -4,10 +4,12 @@ pub mod generator;
 mod guard;
 mod merge;
 pub mod otp;
+mod share;
 mod store;
 mod wipe;
 
 pub use entries::{Draft, Extra, GroupLine, Item};
+pub use share::Folder;
 pub use store::{Access, Error, Key, Strength, Vault, Version, make_key_file, measure, put_new};
 pub use uuid::Uuid;
 pub use wipe::Wiping;

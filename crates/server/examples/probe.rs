@@ -1,7 +1,7 @@
 //! Ein erfundener Tresor auf einem laufenden Server, zum Ausprobieren der Seite:
 //! `cargo run -p wyrmvault-server --example probe -- http://localhost:8080 KENNWORT ORDNER`
 use wyrmvault_core::{Draft, Strength, Vault, make_key_file};
-use wyrmvault_sync::{Client, Link};
+use wyrmvault_sync::{Client, Link, Right};
 
 fn main() {
     let a: Vec<_> = std::env::args().skip(1).collect();
@@ -37,7 +37,12 @@ fn main() {
     v.set_link(Some(&link.code())).unwrap();
     v.save().unwrap();
     Client::default()
-        .create(&link, &a[1], &v.file_bytes().unwrap())
+        .create(
+            &link,
+            Right::Password(&a[1]),
+            None,
+            &v.file_bytes().unwrap(),
+        )
         .unwrap();
     println!("{}", *link.code());
 }

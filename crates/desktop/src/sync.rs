@@ -3,7 +3,10 @@
 //! is not saved here.
 use super::*;
 use wyrmvault_core::Key as Keys;
-use wyrmvault_sync::{number, Client, Link};
+use wyrmvault_sync::{invitation, name_of, number, Account, Client, Link, Right};
+
+use std::collections::HashMap;
+use wyrmvault_sync::Common;
 
 const PAUSE: Duration = Duration::from_secs(20);
 
@@ -14,6 +17,10 @@ pub struct Sync {
     base: Option<Vault>,
     /// Goes to the disk as soon as the vault itself is there.
     unwritten: Option<Vec<u8>>,
+    /// What others have of shared folders, by their links. And with which state
+    /// of our own it was compared.
+    pub(super) commons: HashMap<String, Common>,
+    pub(super) traded: HashMap<String, (u64, String)>,
     pub busy: bool,
     next: Instant,
     pub trouble: Option<Error>,
@@ -52,9 +59,15 @@ fn recall(link: &Link, vault: &Path) -> Option<(String, Vec<u8>)> {
     let etag = std::str::from_utf8(&all[..at]).ok()?.to_owned();
     Some((etag, all[at + 1..].to_vec()))
 }
+/// With a name, or with the code of a vault that has no account.
+pub fn sign_in(server: &str, name: &str, word: &str) -> Result<Link, Error> {
+    match server.contains("#1.") {
+        true => Link::parse(server),
+        false => Client::default().log_in(server, &Account::new(name, word)?),
+    }
+}
 /// On a new device: checks the password before anything is written here.
-pub fn fetch(code: &str, file: &Path, word: &str, key: Option<&Path>) -> Result<Vault, Error> {
-    let link = Link::parse(code)?;
+pub fn fetch(link: Link, file: &Path, word: &str, key: Option<&Path>) -> Result<Vault, Error> {
     if file.exists() {
         return Err(Error::Exists);
     }
@@ -66,6 +79,20 @@ pub fn fetch(code: &str, file: &Path, word: &str, key: Option<&Path>) -> Result<
     remember(&link, v.path(), &r.etag, &r.vault);
     Ok(v)
 }
+/// Vault and account always have the same master password.
+pub fn set_password(v: &mut Vault, new: &str) -> Result<(), Error> {
+    let name = v.account().and_then(name_of);
+    let link = v.link().and_then(|l| Link::parse(l).ok());
+    let record = match (name, link) {
+        (Some(n), Some(l)) => Some(Account::new(&n, new)?.record(&l)?),
+        _ => None,
+    };
+    v.set_password(new)?;
+    match record {
+        Some(r) => v.set_account(Some(&r)),
+        None => Ok(()),
+    }
+}
 impl Sync {
     pub fn of(v: &Vault) -> Option<Self> {
         let link = Link::parse(v.link()?).ok()?;
@@ -76,6 +103,8 @@ impl Sync {
             link,
             base: None,
             unwritten: None,
+            commons: Default::default(),
+            traded: Default::default(),
             busy: false,
             next: Instant::now(),
             trouble: None,
@@ -85,12 +114,12 @@ impl Sync {
     }
 }
 impl Open {
-    fn may_sync(&self) -> bool {
+    pub(super) fn may_sync(&self) -> bool {
         let still = !self.saving && !self.vault.dirty() && self.trouble.is_none();
         still && self.edit.is_none() && *self.vault.access() == wyrmvault_core::Access::Full
     }
 }
-type Session = Arc<()>;
+pub type Session = Arc<()>;
 /// What a round found out.
 enum Step {
     /// Look again right away.
@@ -118,6 +147,13 @@ impl Safe {
                     break;
                 }
             }
+            if matches!(result, Ok(Step::Done)) {
+                result = me.folders(&client, &session).map(|news| match news {
+                    // Our other devices get it too.
+                    true => Step::Later,
+                    false => Step::Done,
+                })
+            }
             me.with(&session, |o| {
                 let Some(s) = &mut o.sync else { return };
                 s.busy = false;
@@ -136,7 +172,7 @@ impl Safe {
         });
     }
     /// Only if the same vault is still open.
-    fn with<T>(&self, session: &Session, f: impl FnOnce(&mut Open) -> T) -> Option<T> {
+    pub(super) fn with<T>(&self, session: &Session, f: impl FnOnce(&mut Open) -> T) -> Option<T> {
         let mut slot = self.slot.lock().unwrap();
         let o = slot.as_mut().filter(|o| Arc::ptr_eq(session, &o.session));
         o.map(f)
@@ -288,7 +324,7 @@ impl Safe {
             Err(step) => return Ok(step),
         };
         let data = v.file_bytes()?;
-        let new = match client.put(link, &etag, &data) {
+        let new = match client.put(link, &etag, v.account(), &data) {
             Err(Error::Changed) => return Ok(Step::Again),
             r => r?,
         };
@@ -300,23 +336,44 @@ impl Safe {
         });
         Ok(Step::Again)
     }
-    /// Puts the open vault on a server for the first time.
-    pub fn connect(&self, o: &mut Open, link: Link, password: Zeroizing<String>) {
+    /// Makes an account for the open vault. `right` is the password of the server
+    /// or an invitation. A vault that is there already keeps its place.
+    pub fn connect(&self, o: &mut Open, server: String, name: String, right: Zeroizing<String>) {
         o.connecting = Some(Ok(()));
         let (me, session) = (self.clone(), o.session.clone());
         let mut v = o.vault.clone();
+        let there = o
+            .sync
+            .as_ref()
+            .and_then(|s| Some((s.link.clone(), s.etag.clone()?)));
         std::thread::spawn(move || {
-            let sent = || -> Result<(String, Vec<u8>), Error> {
+            let sent = || -> Result<_, Error> {
+                let link = match &there {
+                    Some((l, _)) => l.clone(),
+                    None => Link::new(server.split('#').next().unwrap_or_default())?,
+                };
+                let record = v.with_password(|p| Account::new(&name, p))?.record(&link)?;
                 v.set_link(Some(&link.code()))?;
+                v.set_account(Some(&record))?;
                 let data = v.to_bytes()?;
-                Ok((Client::default().create(&link, &password, &data)?, data))
+                let right = match invitation(&right) {
+                    Some(i) => Right::Invitation(i),
+                    None => Right::Password(&right),
+                };
+                let c = Client::default();
+                let etag = match &there {
+                    Some((_, e)) => c.enrol(&link, e, right, &record, &data)?,
+                    None => c.create(&link, right, Some(&record), &data)?,
+                };
+                Ok((link, record, etag, data))
             }();
             me.with(&session, |o| {
-                let done = sent.and_then(|(etag, data)| {
+                let done = sent.and_then(|(link, record, etag, data)| {
                     o.vault.set_link(Some(&link.code()))?;
+                    o.vault.set_account(Some(&record))?;
                     remember(&link, o.vault.path(), &etag, &data);
                     o.sync = Sync::of(&o.vault);
-                    let text = t("Der Tresor liegt jetzt auch auf deinem Server").into();
+                    let text = t("Dein Konto ist fertig").into();
                     me.notes.lock().unwrap().push(text);
                     me.save(o);
                     Ok(())
@@ -337,7 +394,13 @@ impl Safe {
                 r => r,
             };
             me.with(&session, |o| {
-                let text = match gone.and_then(|_| o.vault.set_link(None)) {
+                for f in o.vault.folders() {
+                    let _ = o.vault.unshare(f.group);
+                }
+                let text = match gone
+                    .and_then(|_| o.vault.set_link(None))
+                    .and_then(|_| o.vault.set_account(None))
+                {
                     Ok(()) => {
                         o.sync = None;
                         let _ = std::fs::remove_file(state_file(&link, o.vault.path()));
@@ -363,18 +426,26 @@ pub fn farewell(o: Open) {
     let Some(s) = o.sync.filter(|s| !s.paused && s.trouble.is_none()) else {
         return;
     };
+    let folders = match o.vault.dirty() {
+        true => vec![],
+        false => share::last_words(&o.vault, &s),
+    };
     let (Some(etag), Some(base)) = (s.etag, s.base) else {
         return;
     };
     let sent = !o.vault.dirty() && o.vault.equals(&base);
     let (path, data) = (o.vault.path().to_owned(), o.vault.file_bytes());
+    let account = o.vault.account().map(str::to_owned);
     // Nothing readable waits for the network.
     drop((o.vault, base, o.items, o.shown));
+    for (link, etag, data) in folders {
+        let _ = Client::quick().put(&link, &etag, None, &data);
+    }
     let Ok(data) = data else { return };
     if sent || s.unwritten.is_some() {
         return;
     }
-    if let Ok(new) = Client::quick().put(&s.link, &etag, &data) {
+    if let Ok(new) = Client::quick().put(&s.link, &etag, account.as_deref(), &data) {
         remember(&s.link, &path, &new, &data)
     }
 }
@@ -386,9 +457,10 @@ impl App {
                 ui,
                 "Auf Wunsch liegt der Tresor zusätzlich auf deinem eigenen Server. Dort ist er ein zweites Mal verschlüsselt, der Server kann ihn nicht lesen.",
             );
-            let b = btn(icons::SERVER, "Mit eigenem Server verbinden", Tone::On).width(width);
+            let b = btn(icons::SERVER, "Konto anlegen", Tone::On).width(width);
             if ui.add_enabled(full, b).clicked() {
                 self.wipe();
+                (self.server, self.name) = Default::default();
                 o.connecting = None;
                 self.dialog = Some(Dialog::Connect)
             }
@@ -433,16 +505,30 @@ impl App {
             }
             return;
         }
-        let code = s.link.code();
-        let b = btn(icons::COPY, "Verbindungscode kopieren", Tone::Plain).width(width);
-        if ui.add(b).clicked() {
-            self.copy(&code)
+        let busy = s.busy;
+        match o.vault.account().and_then(name_of) {
+            Some(name) => {
+                hint(ui, &tf("Angemeldet als {}", &[&name]));
+                hint(
+                    ui,
+                    "Auf anderen Geräten und im Browser meldest du dich mit diesem Namen und deinem Masterpasswort an.",
+                );
+            }
+            None => {
+                hint(
+                    ui,
+                    "Mit einem Konto reichen auf anderen Geräten Benutzername und Masterpasswort.",
+                );
+                let b = btn(icons::KEY_ROUND, "Konto anlegen", Tone::On).width(width);
+                if ui.add_enabled(full && !busy, b).clicked() {
+                    self.wipe();
+                    (self.server, self.name) = (s.link.server().into(), String::new());
+                    o.connecting = None;
+                    self.dialog = Some(Dialog::Connect)
+                }
+            }
         }
-        hint(
-            ui,
-            "Damit holst du den Tresor auf weitere Geräte oder öffnest ihn im Browser. Behandle ihn wie einen Schlüssel.",
-        );
-        let (text, free) = match s.busy {
+        let (text, free) = match busy {
             true => ("Wird abgeglichen", false),
             false => ("Jetzt abgleichen", true),
         };
@@ -458,71 +544,88 @@ impl App {
     }
     pub(super) fn connect(&mut self, ctx: &Context, o: &mut Open) -> bool {
         let busy = matches!(o.connecting, Some(Ok(())));
-        let head = "Mit eigenem Server verbinden";
+        let head = "Konto anlegen";
         let (closed, ok) = modal(ctx, icons::SERVER, t(head), 440., |ui| {
             let w = ui.available_width();
             let place = "Adresse des Servers";
-            field(
-                ui,
-                "server",
-                icons::SERVER,
-                &mut self.server,
-                place,
-                w,
-                false,
-            );
+            if o.sync.is_none() {
+                field(
+                    ui,
+                    "server",
+                    icons::SERVER,
+                    &mut self.server,
+                    place,
+                    w,
+                    false,
+                );
+                ui.add_space(4.);
+            }
+            let place = "Benutzername";
+            field(ui, "name", icons::USER, &mut self.name, place, w, false);
             ui.add_space(4.);
-            let place = "Kennwort des Servers";
+            let place = "Kennwort des Servers oder Einladungslink";
             field(ui, "old", icons::LOCK, &mut self.old, place, w, true);
+            ui.add_space(4.);
+            hint(
+                ui,
+                "Dein Masterpasswort bleibt dasselbe wie für diesen Tresor.",
+            );
             if let Some(Err(e)) = o.connecting {
                 ui.add_space(4.);
                 callout(ui, icons::CIRCLE_ALERT, look().red, &e.to_string());
             }
             ui.add_space(8.);
-            let ready = !busy && !self.server.trim().is_empty() && !self.old.is_empty();
-            let text = if busy { "Wird verbunden" } else { "Verbinden" };
+            let ready = !busy && !self.server.trim().is_empty();
+            let ready = ready && !self.name.trim().is_empty() && !self.old.is_empty();
+            let text = if busy {
+                "Wird verbunden"
+            } else {
+                "Konto anlegen"
+            };
             let b = btn(icons::CHECK, text, Tone::Primary);
             ui.add_enabled(ready, b).clicked()
         });
         if ok {
-            match Link::new(&self.server) {
-                Ok(l) => {
-                    let safe = self.safe.clone();
-                    safe.connect(o, l, self.old.clone())
-                }
-                Err(e) => o.connecting = Some(Err(e)),
-            }
+            let safe = self.safe.clone();
+            safe.connect(o, self.server.clone(), self.name.clone(), self.old.clone())
         }
-        closed || o.sync.is_some()
+        closed || !busy && o.connecting.is_none() && o.vault.account().is_some()
     }
     /// The vault of another device, for this one.
     pub(super) fn join(&mut self, ui: &mut Ui, width: f32) {
         let busy = self.trying.is_some();
-        ui.label(title("Vom eigenen Server holen", 26.));
+        ui.label(title("Anmelden", 26.));
         ui.add_space(8.);
         hint(
             ui,
-            "In WyrmVault auf dem anderen Gerät: Tresor, dann Verbindungscode kopieren.",
+            "Mit demselben Namen und Masterpasswort wie auf der Webseite. Danach liegt dein Tresor auch auf diesem Gerät.",
         );
-        let place = "Verbindungscode";
+        let place = "Adresse des Servers";
         field(
             ui,
-            "code",
+            "server",
             icons::SERVER,
-            &mut self.code,
+            &mut self.server,
             place,
             width,
-            true,
+            false,
         );
         ui.add_space(4.);
+        let coded = self.server.contains("#1.");
+        if !coded {
+            let place = "Benutzername";
+            field(ui, "name", icons::USER, &mut self.name, place, width, false);
+            ui.add_space(4.);
+        }
         let place = "Masterpasswort";
         let word = &mut self.typed[0];
-        field(ui, "master", icons::LOCK, word, place, width, true);
+        let r = field(ui, "master", icons::LOCK, word, place, width, true);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(4.);
         let name = self.key.as_ref().and_then(|k| k.file_name());
         let text = name.map(|n| tf("Schlüsseldatei: {}", &[&n.to_string_lossy()]));
-        let text = text.unwrap_or_else(|| t("Schlüsseldatei").into());
-        let b = btn(icons::KEY_ROUND, &text, Tone::Plain).width(width);
+        let text = text.unwrap_or_else(|| t("Schlüsseldatei (nur falls du eine hast)").into());
+        let b = btn(icons::KEY_ROUND, &text, Tone::Ghost).width(width);
         if ui.add(b).clicked() {
             let at = self.key_folder();
             self.find(move || ask::ask(ask::What::Key, at, "").map(Found::Key))
@@ -531,14 +634,19 @@ impl App {
         self.place(ui);
         self.trouble(ui);
         ui.add_space(8.);
-        let ready = !busy && !self.code.is_empty();
+        let ready = !busy && !self.server.trim().is_empty();
+        let ready = ready && (coded || !self.name.trim().is_empty());
         let ready = ready && (!self.typed[0].is_empty() || self.key.is_some());
-        let text = if busy { "Wird geholt" } else { "Tresor holen" };
+        let text = if busy { "Wird geholt" } else { "Anmelden" };
         let b = btn(icons::DOWNLOAD, text, Tone::Primary).width(width);
-        if ui.add_enabled(ready, b).clicked() {
-            let (code, word) = (self.code.clone(), self.typed[0].clone());
+        if ui.add_enabled(ready, b).clicked() || ready && enter {
+            let (server, word) = (self.server.clone(), self.typed[0].clone());
+            let name = self.name.clone();
             let (file, key) = (self.file.clone().unwrap_or_default(), self.key.clone());
-            self.attempt(move || fetch(&code, &file, &word, key.as_deref()))
+            self.attempt(move || {
+                let link = sign_in(&server, &name, &word)?;
+                fetch(link, &file, &word, key.as_deref())
+            })
         }
         ui.add_space(8.);
         let b = btn(icons::ARROW_LEFT, "Zurück", Tone::Ghost).width(width);
@@ -675,25 +783,23 @@ mod tests {
         until(&a, "saved", |o| !o.vault.dirty());
 
         // A wrong password changes nothing.
-        let link = Link::new(&at).unwrap();
         on(&a, |o| {
-            a.connect(o, link.clone(), "falsch".to_owned().into())
+            a.connect(o, at.clone(), "Ada".into(), "falsch".to_owned().into())
         });
         until(&a, "refused", |o| o.connecting == Some(Err(Error::Refused)));
         assert!(on(&a, |o| o.vault.link().is_none()));
-        on(&a, |o| a.connect(o, link.clone(), ACCESS.to_owned().into()));
+        on(&a, |o| {
+            a.connect(o, at.clone(), "Ada".into(), ACCESS.to_owned().into())
+        });
         until(&a, "connected", |o| o.sync.is_some());
         settled(&a);
 
         // The second device gets it with the code and the password only.
-        let code = link.code();
-        assert_eq!(
-            fetch(&code, &pb, "falsch", None).err(),
-            Some(Error::Password)
-        );
+        let join = |file: &Path, word: &str| fetch(sign_in(&at, " ada", word)?, file, word, None);
+        assert_eq!(join(&pb, "falsch").err(), Some(Error::Login));
         assert!(!pb.exists());
-        drop(fetch(&code, &pb, WORD, None).unwrap());
-        assert_eq!(fetch(&code, &pb, WORD, None).err(), Some(Error::Exists));
+        drop(join(&pb, WORD).unwrap());
+        assert_eq!(join(&pb, WORD).err(), Some(Error::Exists));
         let b = open(&pb, WORD);
         settled(&b);
         assert_eq!(on(&b, |o| all(o)), ["eins"]);
@@ -781,8 +887,12 @@ mod tests {
         settled(&c);
 
         // A new master password is asked for once on the other device.
-        on(&a, |o| o.vault.set_password("ein anderes Wort").unwrap());
+        on(&a, |o| {
+            set_password(&mut o.vault, "ein anderes Wort").unwrap()
+        });
         settled(&a);
+        assert_eq!(sign_in(&at, "ada", WORD).err(), Some(Error::Login));
+        assert!(sign_in(&at, "ada", "ein anderes Wort").is_ok());
         until(&b, "b notices", |o| {
             o.sync.as_ref().unwrap().trouble == Some(Error::OtherKey)
         });
@@ -799,13 +909,136 @@ mod tests {
         on(&a, |o| a.disconnect(o));
         until(&a, "gone", |o| o.sync.is_none() && !o.vault.dirty());
         assert_eq!(
-            fetch(&code, &d.path().join("x"), WORD, None).err(),
-            Some(Error::NotThere)
+            join(&d.path().join("x"), "ein anderes Wort").err(),
+            Some(Error::Login)
         );
         let b = open(&pb, "ein anderes Wort");
         until(&b, "b is told", |o| {
             o.sync.as_ref().unwrap().trouble == Some(Error::NotThere)
         });
         assert!(on(&b, |o| all(o)).contains(&"wartet".into()));
+    }
+    #[test]
+    fn a_folder_for_two_people() {
+        let d = tempfile::tempdir().unwrap();
+        let at = server(d.path().join("server"));
+        let quick = Strength {
+            memory: 1 << 20,
+            rounds: 1,
+        };
+        let begin = |name: &str| {
+            let p = d.path().join(format!("{name}.kdbx"));
+            Vault::create(&p, WORD, None, name, quick).unwrap();
+            open(&p, WORD)
+        };
+        let (a, b) = (begin("ada"), begin("bo"));
+        add(&a, "Privat", "nur ada");
+        on(&a, |o| {
+            a.connect(o, at.clone(), "Ada".into(), ACCESS.to_owned().into())
+        });
+        until(&a, "ada", |o| o.sync.is_some());
+        settled(&a);
+        let account = Account::new("ada", WORD).unwrap();
+        let token = invite(&at, &account.pass(), "bo");
+        let way = format!("{at}/#e.{token}");
+        on(&b, |o| b.connect(o, at.clone(), "Bo".into(), way.into()));
+        until(&b, "bo", |o| o.sync.is_some());
+        settled(&b);
+
+        // Ada shares a folder with one entry, Bo takes it.
+        on(&a, |o| {
+            let g = o.vault.add_group(o.vault.root(), "Einkauf").unwrap();
+            let draft = Draft {
+                title: "Laden".into(),
+                password: "eins".to_owned().into(),
+                group: g,
+                ..Default::default()
+            };
+            o.vault.add(&draft).unwrap();
+            o.read();
+            a.offer(o, g)
+        });
+        until(&a, "ticket", |o| matches!(o.ticket, safe::Task::Done(_)));
+        let link = on(&a, |o| match &o.ticket {
+            safe::Task::Done(l) => l.clone(),
+            _ => unreachable!(),
+        });
+        on(&b, |o| b.accept(o, &link));
+        until(&b, "bo has it", |o| all(o) == ["eins"]);
+        settled(&b);
+        // Once only.
+        on(&b, |o| b.accept(o, &link));
+        until(&b, "used", |o| {
+            matches!(o.ticket, safe::Task::Failed(Error::Invitation))
+        });
+
+        // Changes go both ways, and a last one while locking.
+        set(&b, "Laden", "zwei");
+        settled(&b);
+        until(&a, "ada sees it", |o| all(o).contains(&"zwei".into()));
+        settled(&a);
+        set(&a, "Laden", "drei");
+        on(&a, |o| a.save(o));
+        until_saved(&a);
+        a.lock();
+        a.finish(false);
+        until(&b, "bo sees it", |o| all(o) == ["drei"]);
+        settled(&b);
+
+        // Quiet afterwards.
+        let state = |s: &Safe| {
+            on(s, |o| {
+                let c = &o.sync.as_ref().unwrap().commons;
+                (
+                    c.values().map(|c| c.etag.clone()).collect::<Vec<_>>(),
+                    o.vault.revision(),
+                )
+            })
+        };
+        let a = open(&d.path().join("ada.kdbx"), WORD);
+        settled(&a);
+        settled(&b);
+        settled(&a);
+        let before = (state(&a), state(&b));
+        settled(&a);
+        settled(&b);
+        assert_eq!(before, (state(&a), state(&b)));
+
+        // It ends for both, and everybody keeps a copy.
+        on(&b, |o| {
+            let g = o.vault.folders()[0].group;
+            b.leave(o, g, true)
+        });
+        until(&a, "ended", |o| o.vault.folders().is_empty());
+        until(&b, "ended too", |o| o.vault.folders().is_empty());
+        assert_eq!(on(&b, |o| all(o)), ["drei"]);
+        assert_eq!(on(&a, |o| all(o)), ["drei", "nur ada"]);
+    }
+    fn until_saved(s: &Safe) {
+        let began = Instant::now();
+        while on(s, |o| o.saving || o.vault.dirty()) {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5))
+        }
+    }
+    /// The page does this, not the app.
+    fn invite(at: &str, pass: &str, name: &str) -> String {
+        use std::io::{Read, Write};
+        let host = at.trim_start_matches("http://");
+        let mut c = std::net::TcpStream::connect(host).unwrap();
+        let name = hex::encode(name);
+        let first = ["POST", "/v1/einladung", "HTTP/1.1"].join(" ");
+        for line in [
+            first,
+            format!("host: {host}"),
+            format!("authorization: {pass}"),
+            format!("x-wyrmvault-name: {name}"),
+            "content-length: 0\r\nconnection: close\r\n".into(),
+        ] {
+            write!(c, "{line}\r\n").unwrap()
+        }
+        let mut all = String::new();
+        c.read_to_string(&mut all).unwrap();
+        all.rsplit("\r\n").next().unwrap().to_owned()
     }
 }

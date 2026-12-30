@@ -46,6 +46,12 @@ pub enum Error {
     Server,
     Forged,
     OtherKey,
+    /// With accounts.
+    Name,
+    Login,
+    Taken,
+    Invitation,
+    Closed,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -80,6 +86,11 @@ impl std::fmt::Display for Error {
             Self::OtherKey => {
                 "Auf dem Server gilt ein anderes Masterpasswort oder eine andere Schlüsseldatei"
             }
+            Self::Name => "Der Benutzername braucht mindestens zwei Zeichen, nur Buchstaben, Ziffern und . _ - @ +",
+            Self::Login => "Benutzername oder Masterpasswort stimmt nicht",
+            Self::Taken => "Diesen Benutzernamen gibt es schon",
+            Self::Invitation => "Die Einladung gilt nicht mehr. Lass dir eine neue schicken",
+            Self::Closed => "Die Registrierung ist geschlossen. Du brauchst eine Einladung",
         })
     }
 }
@@ -241,6 +252,14 @@ impl Vault {
         if std::fs::symlink_metadata(path).is_ok() {
             return Err(Error::Exists);
         }
+        let mut v = Self::blank(Key::new(password, key_file)?, name, s);
+        v.path = path.into();
+        v.save_new(path)?;
+        v.path = path.canonicalize().map_err(|_| Error::Unreadable)?;
+        Ok(v)
+    }
+    /// A new one without a file, as in the browser.
+    pub fn blank(key: Key, name: &str, s: Strength) -> Self {
         let mut db = Database::with_config(guard::config(s.memory, s.rounds));
         db.meta.generator = Some("WyrmVault".into());
         db.meta.database_name = Some(name.into());
@@ -248,9 +267,8 @@ impl Vault {
         db.meta.history_max_items = Some(10);
         db.meta.recyclebin_enabled = Some(true);
         db.root_mut().name = name.into();
-        let key = Key::new(password, key_file)?;
-        let mut v = Self {
-            path: path.into(),
+        Self {
+            path: PathBuf::new(),
             db,
             key,
             former: vec![],
@@ -258,10 +276,7 @@ impl Vault {
             access: Access::Full,
             rev: 1,
             saved: Default::default(),
-        };
-        v.save_new(path)?;
-        v.path = path.canonicalize().map_err(|_| Error::Unreadable)?;
-        Ok(v)
+        }
     }
     pub fn open(path: &Path, password: &str, key_file: Option<&Path>) -> Result<Self> {
         // The file itself, so that saving does not replace a link to it.
@@ -429,6 +444,10 @@ impl Vault {
     pub fn is_password(&self, typed: &str) -> bool {
         // Both are on this side of the lock, so timing tells nobody anything.
         *self.key.password == *typed
+    }
+    /// For what else comes out of it, such as the account on the server.
+    pub fn with_password<T>(&self, f: impl FnOnce(&str) -> T) -> T {
+        f(&self.key.password)
     }
     /// Applies with the next saving. Earlier versions keep the old one.
     pub fn set_password(&mut self, new: &str) -> Result<()> {

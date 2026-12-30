@@ -1,5 +1,6 @@
 //! Keeps sealed vaults for several devices and shows a page that opens them in
 //! the browser. It has no key and no code that could open one.
+mod people;
 mod store;
 
 use axum::Router;
@@ -9,8 +10,9 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use http_body_util::BodyExt;
+use people::{No, Record, Why};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,8 +34,8 @@ struct Server {
     password: [u8; 32],
     largest: usize,
     store: Store,
-    /// Wrong passwords in the last minute.
-    wrong: Mutex<Vec<Instant>>,
+    /// Wrong passwords in the last minute, and for whom.
+    wrong: Mutex<Vec<(Instant, String)>>,
     /// Vaults are held in memory while they come and go.
     room: Semaphore,
 }
@@ -49,7 +51,12 @@ pub fn router(s: Settings) -> std::io::Result<Router> {
     });
     let mut r = Router::new()
         .route("/gesund", get(|| async { "gut" }))
-        .route("/v1/tresor/{id}", any(vault));
+        .route("/v1/tresor/{id}", any(vault))
+        .route("/v1/teilen/{id}", get(ticket).put(offer).delete(ticket))
+        .route("/v1/stand", get(state_of))
+        .route("/v1/anmelden", post(log_in))
+        .route("/v1/konten", get(people).delete(dismiss))
+        .route("/v1/einladung", get(invited).post(invite).delete(uninvite));
     if s.page {
         r = r.route("/", get(page)).route("/{name}", get(page))
     }
@@ -131,22 +138,179 @@ async fn page(name: Option<Path<String>>, headers: HeaderMap) -> Response {
 fn text<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name)?.to_str().ok()
 }
+/// Guesses in a minute for one name, and for all names together.
+const FOR_ONE: usize = 10;
+const FOR_ALL: usize = 100;
 impl Server {
-    /// The password for new vaults, with few guesses for everybody together.
-    fn may_create(&self, h: &HeaderMap) -> Result<(), StatusCode> {
-        let given = text(h, "x-wyrmvault-kennwort").and_then(|w| hex::decode(w).ok());
+    fn guess(
+        &self,
+        who: &str,
+        right: impl FnOnce() -> Result<bool, StatusCode>,
+    ) -> Result<(), StatusCode> {
         let mut wrong = self.wrong.lock().unwrap_or_else(|e| e.into_inner());
-        wrong.retain(|w| w.elapsed() < Duration::from_secs(60));
-        if wrong.len() >= 10 {
+        wrong.retain(|w| w.0.elapsed() < Duration::from_secs(60));
+        let same = wrong.iter().filter(|w| w.1 == who).count();
+        if same >= FOR_ONE || wrong.len() >= FOR_ALL {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        let right = given.is_some_and(|g| hash(&g).ct_eq(&self.password).into());
-        if !right {
-            wrong.push(Instant::now());
+        if !right()? {
+            wrong.push((Instant::now(), who.into()));
             return Err(StatusCode::UNAUTHORIZED);
         }
         Ok(())
     }
+    /// The password for new vaults, with few guesses for everybody together.
+    fn may_create(&self, h: &HeaderMap) -> Result<(), StatusCode> {
+        let given = text(h, "x-wyrmvault-kennwort").and_then(|w| hex::decode(w).ok());
+        self.guess("", || {
+            Ok(given.is_some_and(|g| hash(&g).ct_eq(&self.password).into()))
+        })
+    }
+    /// What comes with a vault about its owner, and why that may be new.
+    fn who(&self, h: &HeaderMap) -> Result<store::Who, StatusCode> {
+        let Some(r) = h.get("x-wyrmvault-konto") else {
+            return Ok(None);
+        };
+        let r = r.to_str().ok().and_then(Record::read);
+        let r = r.ok_or(StatusCode::BAD_REQUEST)?;
+        let why = if let Some(i) = text(h, "x-wyrmvault-einladung") {
+            Why::Invited(i.into())
+        } else if h.contains_key("x-wyrmvault-kennwort") {
+            self.may_create(h)?;
+            Why::First
+        } else {
+            Why::Nothing
+        };
+        Ok(Some((r, why)))
+    }
+}
+/// Who is asking, by name and password.
+async fn person(s: &Shared, h: &HeaderMap) -> Result<people::Person, StatusCode> {
+    named(s, text(h, "authorization")).await
+}
+/// The same for requests that already say to which vault they go.
+async fn member(s: &Shared, h: &HeaderMap) -> Result<(), StatusCode> {
+    named(s, text(h, "x-wyrmvault-mitglied")).await.map(|_| ())
+}
+async fn named(s: &Shared, given: Option<&str>) -> Result<people::Person, StatusCode> {
+    let no = StatusCode::UNAUTHORIZED;
+    let given = given.and_then(|a| a.strip_prefix("Konto "));
+    let (name, login) = given.and_then(|g| g.split_once('.')).ok_or(no)?;
+    let name = people::name(name).ok_or(no)?;
+    let (n, l) = (name.clone(), login.to_owned());
+    let found = work(s, move |d| d.log_in(&n, &l)).await?;
+    s.guess(&name, || Ok(found.is_some()))?;
+    found.ok_or(no)
+}
+async fn admin(s: &Shared, h: &HeaderMap) -> Result<(), StatusCode> {
+    match person(s, h).await?.admin {
+        true => Ok(()),
+        false => Err(StatusCode::FORBIDDEN),
+    }
+}
+fn json(v: serde_json::Value) -> Response {
+    let kind = [(header::CONTENT_TYPE, "application/json")];
+    (kind, v.to_string()).into_response()
+}
+fn no(n: No) -> StatusCode {
+    match n {
+        No::Taken => StatusCode::CONFLICT,
+        No::Closed => StatusCode::FORBIDDEN,
+        No::Expired => StatusCode::GONE,
+    }
+}
+/// Whether the page has to offer the very first account.
+async fn state_of(State(s): State<Shared>) -> Result<Response, StatusCode> {
+    let new = work(&s, |d| d.is_new()).await?;
+    Ok(json(serde_json::json!({ "neu": new })))
+}
+async fn log_in(State(s): State<Shared>, h: HeaderMap) -> Result<Response, StatusCode> {
+    let p = person(&s, &h).await?;
+    let admin = if p.admin { "1" } else { "0" };
+    Ok(([("x-wyrmvault-verwalter", admin)], p.wrapped).into_response())
+}
+async fn people(State(s): State<Shared>, h: HeaderMap) -> Result<Response, StatusCode> {
+    admin(&s, &h).await?;
+    let (p, i) = work(&s, |d| Ok((d.people()?, d.invitations()?))).await?;
+    let p = p
+        .iter()
+        .map(|p| serde_json::json!({ "name": p.name, "verwalter": p.admin, "seit": p.since }));
+    let i = i
+        .iter()
+        .map(|(id, i)| serde_json::json!({ "id": id, "name": i.name, "bis": i.until }));
+    let (p, i): (Vec<_>, Vec<_>) = (p.collect(), i.collect());
+    Ok(json(serde_json::json!({ "konten": p, "einladungen": i })))
+}
+/// The name it is about, as in the other headers.
+fn about(h: &HeaderMap) -> Result<String, StatusCode> {
+    let n = text(h, "x-wyrmvault-name").and_then(people::name);
+    n.ok_or(StatusCode::BAD_REQUEST)
+}
+async fn dismiss(State(s): State<Shared>, h: HeaderMap) -> Result<StatusCode, StatusCode> {
+    admin(&s, &h).await?;
+    let n = about(&h)?;
+    match work(&s, move |d| d.dismiss(&n)).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(StatusCode::CONFLICT),
+    }
+}
+async fn invite(State(s): State<Shared>, h: HeaderMap) -> Result<Response, StatusCode> {
+    admin(&s, &h).await?;
+    let n = about(&h)?;
+    let token = work(&s, move |d| d.invite(&n)).await?.map_err(no)?;
+    Ok(token.into_response())
+}
+async fn uninvite(State(s): State<Shared>, h: HeaderMap) -> Result<StatusCode, StatusCode> {
+    admin(&s, &h).await?;
+    let id = text(&h, "x-wyrmvault-einladung")
+        .unwrap_or_default()
+        .to_owned();
+    work(&s, move |d| d.uninvite(&id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// For whom an invitation is, asked by the one who has it.
+async fn invited(State(s): State<Shared>, h: HeaderMap) -> Result<Response, StatusCode> {
+    let i = text(&h, "x-wyrmvault-einladung")
+        .unwrap_or_default()
+        .to_owned();
+    let i = work(&s, move |d| d.invitation(&i)).await?;
+    let i = i.ok_or(StatusCode::GONE)?;
+    Ok(json(serde_json::json!({ "name": i.name })))
+}
+/// Where it belongs and what shows that one may have it.
+fn way(id: &str, h: &HeaderMap) -> Result<String, StatusCode> {
+    let token = text(h, "authorization").and_then(|a| a.strip_prefix("Bearer "));
+    let token = token.filter(|t| t.len() == 64 && is_id(id));
+    Ok(token.ok_or(StatusCode::NOT_FOUND)?.to_owned())
+}
+/// Somebody with an account leaves the way to a folder for somebody else.
+async fn offer(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    r: Request,
+) -> Result<StatusCode, StatusCode> {
+    let (head, mut body) = r.into_parts();
+    let token = way(&id, &head.headers)?;
+    member(&s, &head.headers).await?;
+    let data = read(&head.headers, &mut body, 40 << 10).await?;
+    match work(&s, move |d| d.leave_ticket(&id, &token, &data)).await? {
+        true => Ok(StatusCode::CREATED),
+        false => Err(StatusCode::TOO_MANY_REQUESTS),
+    }
+}
+async fn ticket(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    r: Request,
+) -> Result<Response, StatusCode> {
+    let token = way(&id, r.headers())?;
+    let used = r.method() == Method::DELETE;
+    let cover = work(&s, move |d| d.ticket(&id, &token, used)).await?;
+    let cover = cover.ok_or(StatusCode::NOT_FOUND)?;
+    Ok(match used {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => cover.into_response(),
+    })
 }
 /// Not in the way of others while the disk works.
 async fn work<T: Send + 'static>(
@@ -192,18 +356,21 @@ async fn answer(
     body: &mut Body,
 ) -> Result<Response, StatusCode> {
     let h = &head.headers;
-    let token = text(h, "authorization").and_then(|a| a.strip_prefix("Bearer "));
-    let token = token
-        .filter(|t| t.len() == 64)
-        .unwrap_or_default()
-        .to_owned();
-    if !is_id(&id) || token.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let token = way(&id, h)?;
     // Before anything of the body is read.
     let new = head.method == Method::PUT && text(h, "if-none-match") == Some("*");
+    let who = match head.method == Method::PUT {
+        true => s.who(h)?,
+        false => None,
+    };
     if new {
-        s.may_create(h)?
+        // An account says why by itself.
+        if who.is_none() {
+            match h.contains_key("x-wyrmvault-mitglied") {
+                true => member(&s, h).await?,
+                false => s.may_create(h)?,
+            }
+        }
     } else {
         let (id, token) = (id.clone(), token.clone());
         if !work(&s, move |d| Ok(d.allowed(&id, &token))).await? {
@@ -232,13 +399,14 @@ async fn answer(
             }
             let data = read(h, body, s.largest).await?;
             let done = work(&s, move |d| match known {
-                Some(k) if !new => d.put(&id, &k, &data),
-                _ => d.create(&id, &token, &data),
+                Some(k) if !new => d.put(&id, &k, &who, &data),
+                _ => d.create(&id, &token, &who, &data),
             });
             match done.await? {
                 Put::Done(etag) => Ok((StatusCode::OK, [(header::ETAG, etag)]).into_response()),
                 Put::Stale => Err(StatusCode::PRECONDITION_FAILED),
                 Put::Gone => Err(StatusCode::NOT_FOUND),
+                Put::No(n) => Err(no(n)),
             }
         }
         Method::DELETE => {

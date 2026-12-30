@@ -33,9 +33,11 @@ impl App {
                 }
                 closed || sure
             }
+            (Dialog::Share(about), Some(o)) => self.share_dialog(ctx, o, about),
+            (Dialog::Unshare(group), Some(o)) => self.unshare_dialog(ctx, o, group),
             (Dialog::Connect, Some(o)) => self.connect(ctx, o),
             (Dialog::Disconnect, Some(o)) => {
-                let text = "Der Tresor wird vom Server gelöscht und bleibt auf deinen Geräten. Alte Verbindungscodes gelten danach nicht mehr.";
+                let text = "Konto und Tresor werden vom Server gelöscht, auch im Browser geht es dann nicht mehr. Auf deinen Geräten bleibt der Tresor.";
                 let yes = "Abgleich beenden";
                 let (closed, sure) = self.sure(ctx, icons::SERVER, yes, text, yes);
                 if sure {
@@ -63,6 +65,7 @@ impl App {
                     self.wipe();
                     Some(Dialog::Vault)
                 }
+                Some(Dialog::Unshare(_)) => Some(Dialog::Share(None)),
                 _ => None,
             }
         }
@@ -141,7 +144,7 @@ impl App {
             return false;
         }
         self.failed = None;
-        match o.vault.set_password(&self.typed[0]) {
+        match sync::set_password(&mut o.vault, &self.typed[0]) {
             Ok(()) => self.say(t("Masterpasswort geändert").into()),
             Err(e) => self.say(t(&e.to_string()).into()),
         }

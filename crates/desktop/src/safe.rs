@@ -10,6 +10,13 @@ pub struct Edit {
     pub before: Draft,
 }
 /// Everything that has to be gone after locking.
+/// Something the server is asked for from a dialog.
+pub enum Task {
+    Idle,
+    Busy,
+    Done(Zeroizing<String>),
+    Failed(Error),
+}
 pub struct Open {
     pub batch: Option<import::Batch>,
     pub report: Option<health::Report>,
@@ -18,6 +25,8 @@ pub struct Open {
     pub sync: Option<sync::Sync>,
     /// While it is being put there for the first time, and why not.
     pub connecting: Option<Result<(), Error>>,
+    /// The address that gives a folder to somebody.
+    pub ticket: Task,
     pub vault: Vault,
     pub items: Vec<Item>,
     pub groups: Vec<GroupLine>,
@@ -45,6 +54,7 @@ impl Open {
             report: None,
             sync: sync::Sync::of(&vault),
             connecting: None,
+            ticket: Task::Idle,
             vault,
             items: vec![],
             groups: vec![],

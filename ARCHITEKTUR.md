@@ -19,9 +19,13 @@ Kopieren nur auf Aktion. Nach 20 Sekunden und beim Sperren nur den eigenen unver
 
 ## Optionaler Abgleich
 
-Die Datei auf dem Gerät bleibt die Grundlage. Der Server bewahrt nur verschlüsselte Fassungen auf und vergleicht, ob jemand schneller war. Eine Person mit mehreren Geräten je Tresor, kein Teilen.
+Die Datei auf dem Gerät bleibt die Grundlage. Der Server bewahrt nur verschlüsselte Fassungen auf und vergleicht, ob jemand schneller war. Jede Person hat einen eigenen Tresor, dazu kommen geteilte Ordner.
 
-**Verbindungscode.** `https://server/#1.…` enthält 32 Byte Zufall und eine Prüfsumme. Daraus entstehen mit HKDF-SHA256 drei getrennte Werte: die Kennung des Tresors, das Zugangswort und der Schlüssel der zweiten Hülle (XChaCha20-Poly1305). Der Server kennt nur die Kennung und den Hash des Zugangsworts. Den Teil hinter `#` schicken Browser nicht mit. Der Code liegt verschlüsselt im Tresor selbst.
+**Konto.** Aus Name und Masterpasswort entsteht mit Argon2id (128 MiB, 4 Runden) ein Schlüssel, daraus mit HKDF-SHA256 ein Anmeldewert und ein Hüllschlüssel. Der Server kennt den Hash des Anmeldewerts und das Geheimnis des Tresors, verpackt mit dem Hüllschlüssel. Masterpasswort und Hüllschlüssel verlassen das Gerät nie. Das Salz hängt vom Namen ab, damit die Anmeldung keine zweite Anfrage braucht. Wer die Daten des Servers stiehlt, kann damit am Masterpasswort raten. Eine Schlüsseldatei schützt den Inhalt auch dann.
+
+**Personen.** Das erste Konto braucht das Serverkennwort und verwaltet den Server. Danach geht es nur mit Einladung, einmal gültig, sieben Tage. Je Name sind zehn falsche Versuche in der Minute erlaubt, zusammen hundert. Verwalter sehen Namen und Daten der Konten, nie den Inhalt. Ein neues Masterpasswort erreicht Konto und Tresor in einem Schritt.
+
+**Geheimnis des Tresors.** 32 Byte Zufall, als Adresse `https://server/#1.…` mit Prüfsumme geschrieben. Daraus entstehen mit HKDF-SHA256 drei getrennte Werte: die Kennung des Tresors, das Zugangswort und der Schlüssel der zweiten Hülle (XChaCha20-Poly1305). Der Server kennt nur die Kennung und den Hash des Zugangsworts. Den Teil hinter `#` schicken Browser nicht mit. Der Code liegt verschlüsselt im Tresor selbst.
 
 **Hülle.** Sie bindet Kennung und Versionsnummer ein und füllt auf 16 KiB auf. Ein gefälschter, vertauschter oder umnummerierter Stand fällt auf. Der Betreiber sieht ungefähre Größe, Zeitpunkte und IP-Adressen.
 
@@ -33,9 +37,13 @@ Die Datei auf dem Gerät bleibt die Grundlage. Der Server bewahrt nur verschlüs
 
 **Neues Masterpasswort oder neue Schlüsseldatei.** Andere Geräte fragen einmal danach. Frühere Fassungen auf dem Server öffnen noch mit dem alten, bis sie verdrängt sind. Bei Verdacht „Abgleich beenden“ und neu verbinden.
 
-**Webseite.** Derselbe Kern als WebAssembly in einem eigenen Worker, ohne fremde Quellen, mit strenger Inhaltsrichtlinie. Der Code bleibt nur auf Wunsch im Browser. Wer den Server übernimmt, kann die Seite selbst austauschen.
+**Geteilte Ordner.** Jeder ist ein kleiner Tresor mit eigenem Geheimnis auf dem Server. Im Tresor jeder Person liegt der Ordner vollständig, auch ohne Netz und für andere KeePass-Programme. An jedem Eintrag steht eine Prüfsumme des letzten gemeinsamen Stands. Daran erkennt die App, wer etwas geändert hat. Haben es beide, bleiben beide Fassungen. Was eine Person herausnimmt, liegt bei den anderen im Papierkorb. Favoriten und Notizen fremder Programme bleiben privat, frühere Fassungen reisen ohne ihre Anhänge.
 
-**Anders als geplant:** kein OIDC und keine SQLite. Der Code ersetzt das Konto, eine Datei je Fassung die Datenbank. Einzelne Geräte lassen sich deshalb nicht aussperren, nur alle zusammen.
+**Einladung zum Ordner.** `https://server/#t.…` enthält 32 Byte Zufall. Der Server bewahrt dafür höchstens sieben Tage ein versiegeltes Päckchen mit dem Geheimnis des Ordners auf und löscht es beim Annehmen. Es gibt keine öffentlichen Schlüssel, die er austauschen könnte. Wer den Link vorher abfängt, kann ihn einlösen, die eigentliche Person merkt es, weil er dann nicht mehr gilt.
+
+**Webseite.** Derselbe Kern als WebAssembly in einem eigenen Worker, ohne fremde Quellen, mit strenger Inhaltsrichtlinie. Im Browser bleibt auf Wunsch nur der Benutzername. Wer den Server übernimmt, kann die Seite selbst austauschen.
+
+**Anders als geplant:** kein OIDC und keine SQLite. Eine Datei je Fassung ersetzt die Datenbank. Geräte sind nicht einzeln angemeldet und lassen sich deshalb nur alle zusammen aussperren.
 
 Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation](https://keepass.info/help/base/security.html).
 
@@ -55,5 +63,6 @@ Weitere Referenz für das Schutzmodell ist die [KeePass-Sicherheitsdokumentation
 - Auslagerungsdatei und Ruhezustand auf Platten ohne Verschlüsselung.
 - Kopien in Verlauf oder Cloud der Zwischenablage, wenn ein fremdes Programm die Bitte um Ausschluss übergeht.
 - Einen übernommenen Server, wenn der Tresor im Browser geöffnet wird.
-- Einen Verbindungscode in falschen Händen. Damit lässt sich der Stand auf dem Server löschen und am Masterpasswort raten.
+- Einen gestohlenen Server zusammen mit einem erratbaren Masterpasswort.
+- Personen, denen du einen Ordner geteilt hast: Sie können den Inhalt kopieren, ändern und das Teilen für alle beenden. Auch ein gelöschtes Konto behält den Zugang zu geteilten Ordnern. Willst du jemanden ausschließen, beende das Teilen für alle, teile neu und ändere die Passwörter darin.
 - Frühere Fassungen und Sicherungen, die noch mit einem alten, bekannten Schlüssel öffnen.

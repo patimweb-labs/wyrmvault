@@ -169,10 +169,20 @@ pub fn same(a: &Database, b: &Database) -> bool {
         })
 }
 fn alike(a: &EntryRef, b: &EntryRef) -> bool {
-    a.id() == b.id() && a.times == b.times && content(a, b)
+    a.id() == b.id() && a.times == b.times && content(a, b) && a.custom_data == b.custom_data
 }
-/// What somebody wrote into an entry, wherever and whenever that was.
+/// What somebody wrote into an entry, wherever and whenever that was. Notes about
+/// what was exchanged in a shared folder are not by anybody.
 pub fn content(a: &EntryRef, b: &EntryRef) -> bool {
+    let custom = |e: &EntryRef| {
+        let all = e.custom_data.iter();
+        let mut all: Vec<_> = all
+            .filter(|c| !c.0.starts_with(crate::share::MARK))
+            .map(|(n, c)| (n.clone(), c.clone()))
+            .collect();
+        all.sort_by(|x, y| x.0.cmp(&y.0));
+        all
+    };
     let files = |e: &EntryRef| {
         let all = e
             .attachments_named()
@@ -184,8 +194,7 @@ pub fn content(a: &EntryRef, b: &EntryRef) -> bool {
     a.fields == b.fields
         && files(a) == files(b)
         && (&a.autotype, &a.tags) == (&b.autotype, &b.tags)
-        && (&a.custom_data, a.icon(), &a.override_url)
-            == (&b.custom_data, b.icon(), &b.override_url)
+        && (custom(a), a.icon(), &a.override_url) == (custom(b), b.icon(), &b.override_url)
         && (&a.foreground_color, &a.background_color, a.quality_check)
             == (&b.foreground_color, &b.background_color, b.quality_check)
 }

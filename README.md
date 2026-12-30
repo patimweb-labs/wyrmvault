@@ -2,7 +2,7 @@
 
 # WyrmVault
 
-Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerät, ohne Konto und ohne fremde Cloud. Auf Wunsch gleicht dein eigener Server sie zwischen Geräten und Browser ab, ohne sie lesen zu können. Mit zweitem Faktor, Authenticator-Codes und Passwortgenerator. Die Datei ist im offenen KDBX-Format, KeePass und KeePassXC öffnen sie auch. Gebaut in Rust für Windows, macOS und Linux.
+Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerät, ohne fremde Cloud. Auf Wunsch gleicht dein eigener Server sie zwischen Geräten und Browser ab, ohne sie lesen zu können, und du teilst einzelne Zugänge mit deiner Familie. Mit zweitem Faktor, Authenticator-Codes und Passwortgenerator. Die Datei ist im offenen KDBX-Format, KeePass und KeePassXC öffnen sie auch. Gebaut in Rust für Windows, macOS und Linux.
 
 ![Ein Eintrag mit Benutzername, Passwort, Authenticator-Code und früheren Passwörtern](docs/main.png)
 
@@ -41,16 +41,20 @@ gh attestation verify WyrmVault-Linux.deb --repo patimweb-labs/wyrmvault
 | --- | --- |
 | ![Der gesperrte Tresor zeigt nur seinen Namen und ein Passwortfeld](docs/start.png) | ![Generator für Zeichen oder Wörter mit Angabe der Stärke](docs/generator.png) |
 
-## Mehrere Geräte und Browser
+## Mehrere Geräte, Browser und Familie
 
-Ohne Server bleibt alles, wie es ist. Mit eigenem Server hat jedes Gerät weiter seine vollständige Datei und arbeitet auch ohne Netz.
+Ohne Server bleibt alles, wie es ist. Mit eigenem Server meldest du dich überall mit Benutzername und Masterpasswort an. Jedes Gerät hat weiter seine vollständige Datei und arbeitet auch ohne Netz.
 
 1. **Server starten:** siehe [Eigener Server](#eigener-server).
-2. **Verbinden:** in der App „Tresor“ → „Mit eigenem Server verbinden“, Adresse und Serverkennwort eintragen.
-3. **Weitere Geräte:** „Verbindungscode kopieren“, auf dem anderen Gerät „Vom eigenen Server holen“. Eine Schlüsseldatei bringst du selbst dorthin, zum Beispiel per Stick.
-4. **Im Browser:** Der Verbindungscode ist zugleich dein persönlicher Link. Du öffnest ihn einmal, danach reicht auf diesem Browser das Masterpasswort. Auf fremden Geräten lässt du das Merken aus.
+2. **Einmal registrieren:** Adresse im Browser öffnen, Serverkennwort, Benutzername und Masterpasswort eintragen. Danach ist die Registrierung geschlossen.
+3. **Andere einladen:** auf der Webseite „Konto und Personen“ → „Einladen“, Link verschicken. Die Person öffnet ihn, wählt ihr Masterpasswort und hat ihren eigenen Tresor.
+4. **In der App:** „Anmelden“ mit derselben Adresse, demselben Namen und demselben Passwort. Hast du schon einen Tresor in der App, legst du dort unter „Tresor“ → „Konto anlegen“ das Konto dafür an.
 
-Ändern zwei Geräte denselben Eintrag, bleiben beide Fassungen erhalten. **Gerät verloren?** „Abgleich beenden“ löscht den Tresor vom Server und macht den alten Code wertlos. Danach neu verbinden. Die Datei auf dem verlorenen Gerät schützt weiter dein Masterpasswort.
+**Gemeinsame Zugänge.** Mit „Teilen“ legst du einen Eintrag oder einen ganzen Ordner für mehrere Personen frei. Du verschickst einen Link, die andere Person nimmt an, und Änderungen kommen bei beiden an. Alles andere bleibt privat. Der Link gilt sieben Tage und nur einmal.
+
+![Teilen im Browser: links der Link zum Verschicken, rechts die Einladung auf dem Telefon](docs/teilen.png)
+
+Ändern zwei Geräte oder zwei Personen denselben Eintrag, bleiben beide Fassungen erhalten. **Gerät verloren?** Ändere das Masterpasswort. Wer die Datei auf dem Gerät öffnen will, braucht das alte. Bei Verdacht, dass es jemand kennt, „Abgleich beenden“, das Konto neu anlegen und wichtige Passwörter ändern.
 
 ![Der Tresor im Browser](docs/web.png)
 
@@ -60,7 +64,7 @@ Ohne Server bleibt alles, wie es ist. Mit eigenem Server hat jedes Gerät weiter
 - **Echter zweiter Faktor:** Die Schlüsseldatei ist Teil der Verschlüsselung. Wer nur dein Passwort und den Tresor hat, kommt nicht hinein.
 - **Sperrt sich selbst:** nach fünf Minuten ohne Eingabe und sofort bei Bildschirmsperre, Ruhezustand und Benutzerwechsel. Freigegebener Arbeitsspeicher wird überschrieben, im Test des Kerns blieb keine Spur eines Passworts.
 - **Kein Zuschauer:** Andere Programme dürfen den Speicher der App nicht lesen. Auf Windows und macOS bleibt das Fenster in Bildschirmaufnahmen unsichtbar.
-- **Der Server liest nicht mit:** Dort liegt der Tresor ein zweites Mal verschlüsselt. Der Schlüssel dafür steckt im Verbindungscode, den der Server nie bekommt. Wer den Server stiehlt, kann nicht einmal am Masterpasswort raten.
+- **Der Server liest nicht mit:** Dort liegt der Tresor ein zweites Mal verschlüsselt, und dein Masterpasswort bekommt er nie. Wer den Server stiehlt, kann nur raten, und jeder Versuch kostet viel Speicher und Rechenzeit. Deshalb lehnt WyrmVault schwache Masterpasswörter ab.
 - **Verliert nichts:** Jede neue Fassung wird geschrieben, wieder geöffnet und verglichen, bevor sie die alte ersetzt. Die letzten 20 bleiben. Enthält ein fremder Tresor etwas, das beim Speichern verloren ginge, öffnet WyrmVault ihn nur zum Lesen.
 
 **Browser oder App?** Die Webseite kommt bei jedem Besuch vom Server. Wer ihn übernimmt, könnte sie austauschen und beim nächsten Öffnen mitlesen. Das gilt für die Webseite jedes Passwortmanagers. Die App hat diese Schwäche nicht. Wer die Seite nicht braucht, schaltet sie mit `WYRMVAULT_WEBSEITE=0` ab.
@@ -93,7 +97,7 @@ location / {
 }
 ```
 
-Das Serverkennwort erlaubt nur, neue Tresore abzulegen. Es öffnet keinen.
+Das Serverkennwort brauchst du nur für das erste Konto. Es öffnet keinen Tresor. Registriere dich gleich nach dem Start.
 
 **Sichern:** Das Volume `wyrmvault_daten` enthält alles, die letzten 30 Fassungen je Tresor eingeschlossen.
 

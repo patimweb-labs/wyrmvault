@@ -1,10 +1,11 @@
 //! The same vault as in the app, callable from the page. It lives in a worker
 //! of its own: ending that is what locking means here.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use wyrmvault_core::generator::{self, Letters};
-use wyrmvault_core::{Draft, Error, Extra, Key, Uuid, Vault, otp, when};
-use wyrmvault_sync::{Link, number};
+use wyrmvault_core::{Draft, Error, Extra, Key, Strength, Uuid, Vault, otp, when};
+use wyrmvault_sync::{Account, Common, Link, name_of, number};
 
 #[global_allocator]
 static WIPING: wyrmvault_core::Wiping = wyrmvault_core::Wiping;
@@ -31,6 +32,29 @@ struct Line {
     url: String,
     favourite: bool,
     binned: bool,
+    shared: bool,
+}
+/// A folder that others have too.
+#[derive(Serialize)]
+struct Folder {
+    group: String,
+    name: String,
+    id: String,
+    token: String,
+    etag: Option<String>,
+}
+#[derive(Serialize)]
+struct Ticket {
+    url: String,
+    id: String,
+    token: String,
+    cover: Vec<u8>,
+}
+#[derive(Serialize)]
+struct Offer {
+    from: String,
+    name: String,
+    code: String,
 }
 #[derive(Serialize)]
 struct Group {
@@ -38,6 +62,9 @@ struct Group {
     name: String,
     depth: usize,
     bin: bool,
+    /// Shared itself, or whether it could be.
+    shared: bool,
+    may_share: bool,
 }
 #[derive(Serialize)]
 struct All {
@@ -84,6 +111,47 @@ pub fn code(code: &str) -> Answer<String> {
         token: l.token().to_string(),
     }))
 }
+/// Where the offer behind a ticket lies.
+#[wasm_bindgen]
+pub fn ticket(url: &str) -> Answer<String> {
+    let l = Link::from_ticket(url)?;
+    Ok(json(&Where {
+        server: l.server().into(),
+        id: l.id(),
+        token: l.token().to_string(),
+    }))
+}
+#[wasm_bindgen]
+pub fn offer(url: &str, cover: &[u8]) -> Answer<String> {
+    let o = Link::from_ticket(url)?.open_offer(cover)?;
+    Ok(json(&Offer {
+        from: o.from,
+        name: o.name,
+        code: o.code.to_string(),
+    }))
+}
+/// 0 to 4. New master passwords need 3.
+#[wasm_bindgen]
+pub fn score(password: &str) -> u8 {
+    generator::score(password)
+}
+/// Somebody with name and master password.
+#[wasm_bindgen]
+pub struct Login(Account);
+#[wasm_bindgen]
+impl Login {
+    #[wasm_bindgen(constructor)]
+    pub fn new(name: &str, password: &str) -> Answer<Login> {
+        Ok(Self(Account::new(name, password)?))
+    }
+    pub fn pass(&self) -> String {
+        self.0.pass().to_string()
+    }
+    /// The code of the vault, out of what the server keeps for this account.
+    pub fn code(&self, server: &str, wrapped: &str) -> Answer<String> {
+        Ok(self.0.link(server, wrapped)?.code().to_string())
+    }
+}
 #[wasm_bindgen]
 pub fn letters(length: usize, signs: bool) -> String {
     let l = Letters {
@@ -112,6 +180,10 @@ pub struct Web {
     /// The last state that is on the server, and its name there.
     base: Vault,
     etag: String,
+    /// What the others have, by the id of the folder.
+    commons: HashMap<String, Common>,
+    /// Counts as soon as the server has it.
+    next: Option<(String, Vault, Vault)>,
 }
 #[wasm_bindgen]
 impl Web {
@@ -131,7 +203,48 @@ impl Web {
             base: vault.clone(),
             vault,
             etag: etag.into(),
+            commons: HashMap::new(),
+            next: None,
         })
+    }
+    /// An empty vault for a new account. The server does not know it yet.
+    pub fn fresh(server: &str, login: &Login, title: &str, password: &str) -> Answer<Web> {
+        let link = Link::new(server)?;
+        // The page cannot measure the device. This is the least any vault gets.
+        let strength = Strength {
+            memory: 256 << 20,
+            rounds: 4,
+        };
+        let mut vault = Vault::blank(Key::from_parts(password, None), title.trim(), strength);
+        vault.set_link(Some(&link.code()))?;
+        vault.set_account(Some(&login.0.record(&link)?))?;
+        Ok(Self {
+            link,
+            base: vault.clone(),
+            vault,
+            etag: "\"0-\"".into(),
+            commons: HashMap::new(),
+            next: None,
+        })
+    }
+    pub fn code(&self) -> String {
+        self.link.code().to_string()
+    }
+    /// Goes along with every version.
+    pub fn record(&self) -> Option<String> {
+        self.vault.account().map(Into::into)
+    }
+    /// Reaches the server with the next version, vault and account at once.
+    pub fn set_password(&mut self, old: &str, new: &str) -> Answer<Login> {
+        if !self.vault.is_password(old) {
+            return Err(Error::Password.into());
+        }
+        let name = self.vault.account().and_then(name_of).ok_or(Error::Name)?;
+        let login = Login::new(&name, new)?;
+        let record = login.0.record(&self.link)?;
+        self.vault.set_password(new)?;
+        self.vault.set_account(Some(&record))?;
+        Ok(login)
     }
     pub fn etag(&self) -> String {
         self.etag.clone()
@@ -145,12 +258,15 @@ impl Web {
             url: i.url,
             favourite: i.favourite,
             binned: i.binned,
+            shared: self.vault.folder_of(i.group).is_some(),
         });
         let groups = self.vault.groups().into_iter().map(|g| Group {
             id: g.id.to_string(),
             name: g.name,
             depth: g.depth,
             bin: g.bin,
+            shared: self.vault.folder_of(g.id) == Some(g.id),
+            may_share: self.vault.may_share(g.id),
         });
         json(&All {
             name: self.vault.name(),
@@ -159,6 +275,94 @@ impl Web {
             items: items.collect(),
             pending: !self.vault.equals(&self.base),
         })
+    }
+    fn folder(&self, id: &str) -> Result<(Uuid, Link), Error> {
+        let all = self.vault.folders().into_iter();
+        let mut all = all.filter_map(|f| Some((f.group, Link::parse(&f.link).ok()?)));
+        all.find(|f| f.1.id() == id).ok_or(Error::Gone)
+    }
+    pub fn folders(&self) -> String {
+        let all = self.vault.folders().into_iter().filter_map(|f| {
+            let l = Link::parse(&f.link).ok()?;
+            Some(Folder {
+                group: f.group.to_string(),
+                name: f.name,
+                token: l.token().to_string(),
+                etag: self.commons.get(&l.id()).map(|c| c.etag.clone()),
+                id: l.id(),
+            })
+        });
+        json(&all.collect::<Vec<_>>())
+    }
+    /// Without `group` a new folder. Returns its id on the server, which does
+    /// not know it yet.
+    pub fn share(&mut self, group: Option<String>, name: &str) -> Answer<String> {
+        let group = match group {
+            Some(g) => id(&g)?,
+            None => self.vault.add_group(self.vault.root(), name.trim())?,
+        };
+        let l = Link::new(self.link.server())?;
+        self.vault.share(group, &l.code())?;
+        self.commons.insert(l.id(), Common::new(&l, name));
+        Ok(l.id())
+    }
+    pub fn join(&mut self, name: &str, code: &str) -> Answer<String> {
+        let l = Link::parse(code)?;
+        self.vault.join(name, code)?;
+        Ok(l.id())
+    }
+    /// It is an ordinary folder again.
+    /// With `whole` it also goes away if nothing is in it.
+    pub fn unshare(&mut self, folder: &str, whole: bool) -> Answer<()> {
+        let (group, _) = self.folder(folder)?;
+        self.commons.remove(folder);
+        self.vault.unshare(group)?;
+        if whole {
+            self.vault.delete_group(group)?;
+        }
+        Ok(())
+    }
+    /// What the server has of a folder.
+    pub fn folder_state(&mut self, folder: &str, cover: &[u8], etag: &str) -> Answer<()> {
+        let (_, l) = self.folder(folder)?;
+        let c = Common::read(&l, etag, &l.open(number(etag)?, cover)?)?;
+        self.commons.insert(folder.into(), c);
+        Ok(())
+    }
+    /// Brings a folder up to date. Returns what the server has to take first.
+    pub fn trade(&mut self, folder: &str) -> Answer<Option<Vec<u8>>> {
+        let (group, l) = self.folder(folder)?;
+        let c = self.commons.get(folder).ok_or(Error::Gone)?;
+        let (mine, news) = c.trade(&self.vault, group)?;
+        let Some(news) = news else {
+            self.vault = mine;
+            return Ok(None);
+        };
+        let cover = l.seal(number(&c.etag)? + 1, &news.to_bytes()?)?;
+        self.next = Some((folder.into(), mine, news));
+        Ok(Some(cover))
+    }
+    /// The server has taken it.
+    pub fn traded(&mut self, etag: &str) {
+        if let Some((folder, mine, vault)) = self.next.take() {
+            let etag = etag.into();
+            self.commons.insert(folder, Common { etag, vault });
+            self.vault = mine
+        }
+    }
+    /// For one more person.
+    pub fn ticket(&self, folder: &str) -> Answer<String> {
+        let (group, l) = self.folder(folder)?;
+        let name = self.vault.groups().into_iter().find(|g| g.id == group);
+        let name = name.map(|g| g.name).unwrap_or_default();
+        let from = self.vault.account().and_then(name_of);
+        let t = Link::new(l.server())?;
+        Ok(json(&Ticket {
+            cover: t.seal_offer(&from.unwrap_or_default(), &name, &l)?,
+            url: t.ticket().to_string(),
+            id: t.id(),
+            token: t.token().to_string(),
+        }))
     }
     pub fn one(&self, entry: &str) -> Answer<String> {
         let entry = id(entry)?;

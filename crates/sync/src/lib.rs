@@ -1,10 +1,14 @@
 //! What leaves the device: the vault in a second, sealed cover. Its key is in
 //! the code that only the devices know, never on the server. So nobody there can
 //! even begin to guess the master password.
+mod account;
 #[cfg(feature = "client")]
 mod client;
+mod folder;
+pub use account::{Account, invitation, name_of, pass_of, tidy_name};
 #[cfg(feature = "client")]
-pub use client::{Client, Remote};
+pub use client::{Client, Remote, Right};
+pub use folder::{Common, Offer};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
@@ -33,7 +37,7 @@ fn check(secret: &[u8]) -> [u8; 3] {
     [sum[0], sum[1], sum[2]]
 }
 /// Only with encryption, except on the same computer.
-fn address(typed: &str) -> Result<String> {
+pub fn address(typed: &str) -> Result<String> {
     let typed = typed.trim().trim_end_matches('/');
     let full = match typed.contains("://") {
         true => typed.to_owned(),
@@ -79,10 +83,13 @@ impl Link {
         if all.len() != 35 || all[32..] != check(&all[..32]) {
             return Err(Error::Code);
         }
+        Self::from_secret(server, &all[..32]).map_err(|_| Error::Code)
+    }
+    fn from_secret(server: &str, from: &[u8]) -> Result<Self> {
         let mut secret = Zeroizing::new([0; 32]);
-        secret.copy_from_slice(&all[..32]);
+        secret.copy_from_slice(from);
         Ok(Self {
-            server: address(server).map_err(|_| Error::Code)?,
+            server: address(server)?,
             secret,
         })
     }

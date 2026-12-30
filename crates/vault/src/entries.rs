@@ -6,7 +6,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// Strongbox and others use this one as well.
-const FAVOURITE: &str = "Favorite";
+pub(crate) const FAVOURITE: &str = "Favorite";
 
 /// A line of the list. No password, so that the list holds none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ impl Vault {
     fn bin(&self) -> Option<Uuid> {
         self.db.recycle_bin().map(|g| g.id().uuid())
     }
-    fn in_bin<'a>(&'a self, mut g: GroupRef<'a>) -> bool {
+    pub(crate) fn in_bin<'a>(&'a self, mut g: GroupRef<'a>) -> bool {
         let Some(bin) = self.bin() else { return false };
         loop {
             if g.id().uuid() == bin {
@@ -275,7 +275,7 @@ impl Vault {
         self.rev += 1;
         Ok(bin.is_none())
     }
-    fn make_bin(&mut self) -> GroupId {
+    pub(crate) fn make_bin(&mut self) -> GroupId {
         if let Some(b) = self.db.recycle_bin() {
             return b.id();
         }

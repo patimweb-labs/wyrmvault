@@ -1,4 +1,5 @@
 //! Covers on the disk: one folder for each vault, one file for each version.
+use crate::people::{No, Person, Record, Why};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -10,7 +11,7 @@ const ACCESS: &str = "zugang";
 const END: &str = "tresor";
 
 pub struct Store {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// How many versions of each vault stay.
     keep: usize,
     /// Comparing and writing are one step, for everybody.
@@ -22,7 +23,10 @@ pub enum Put {
     /// Somebody else has written, or it exists already.
     Stale,
     Gone,
+    No(No),
 }
+/// The account that comes with a vault.
+pub type Who = Option<(Record, Why)>;
 pub fn hash(s: &[u8]) -> [u8; 32] {
     Sha256::digest(s).into()
 }
@@ -30,7 +34,7 @@ pub fn hash(s: &[u8]) -> [u8; 32] {
 pub fn is_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
-fn random() -> io::Result<String> {
+pub(crate) fn random() -> io::Result<String> {
     let mut b = [0; 12];
     getrandom::fill(&mut b).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(hex::encode(b))
@@ -42,7 +46,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 /// Complete or not at all, also when the power goes.
-fn write(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     let tmp = dir.join(format!(".{}.tmp", random()?));
     let done = File::create_new(&tmp).and_then(|mut f| {
         f.write_all(data)?;
@@ -81,13 +85,27 @@ impl Store {
                 let _ = fs::remove_dir_all(e.path());
             }
         }
-        Ok(Self {
+        let s = Self {
             dir,
             keep: keep.max(1),
             one: Mutex::new(()),
-        })
+        };
+        s.prepare_people()?;
+        Ok(s)
     }
-    fn lock(&self) -> MutexGuard<'_, ()> {
+    fn check(&self, id: &str, who: &Who) -> io::Result<Result<Option<Person>, No>> {
+        match who {
+            Some((r, why)) => Ok(self.settle(id, r, why)?.map(Some)),
+            None => Ok(Ok(None)),
+        }
+    }
+    fn greet(&self, p: Option<Person>, who: &Who) -> io::Result<()> {
+        match (p, who) {
+            (Some(p), Some((_, why))) => self.welcome(&p, why),
+            _ => Ok(()),
+        }
+    }
+    pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
         self.one.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// Whether this token belongs to this vault. An unknown vault looks the same.
@@ -107,12 +125,16 @@ impl Store {
         let data = fs::read(path)?;
         Ok(Some((etag(n, &data), data)))
     }
-    pub fn create(&self, id: &str, token: &str, data: &[u8]) -> io::Result<Put> {
+    pub fn create(&self, id: &str, token: &str, who: &Who, data: &[u8]) -> io::Result<Put> {
         let _one = self.lock();
         let dir = self.dir.join(id);
         if dir.exists() {
             return Ok(Put::Stale);
         }
+        let person = match self.check(id, who)? {
+            Ok(p) => p,
+            Err(no) => return Ok(Put::No(no)),
+        };
         let new = self.dir.join(format!(".weg-{}", random()?));
         fs::create_dir(&new)?;
         let access = hex::encode(hash(token.as_bytes()));
@@ -124,9 +146,14 @@ impl Store {
         }
         done?;
         sync_dir(&self.dir)?;
+        if let Err(e) = self.greet(person, who) {
+            // Nobody would ever find it.
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
         Ok(Put::Done(etag(1, data)))
     }
-    pub fn put(&self, id: &str, known: &str, data: &[u8]) -> io::Result<Put> {
+    pub fn put(&self, id: &str, known: &str, who: &Who, data: &[u8]) -> io::Result<Put> {
         let _one = self.lock();
         let dir = self.dir.join(id);
         if !dir.exists() {
@@ -139,6 +166,11 @@ impl Store {
         if etag(*n, &fs::read(last)?) != known {
             return Ok(Put::Stale);
         }
+        match self.check(id, who)? {
+            // First the account: if it ends here, the app sends both again.
+            Ok(p) => self.greet(p, who)?,
+            Err(no) => return Ok(Put::No(no)),
+        }
         write(&dir, &format!("{:012}.{END}", n + 1), data)?;
         for (_, old) in all.iter().rev().skip(self.keep - 1) {
             let _ = fs::remove_file(old);
@@ -148,6 +180,7 @@ impl Store {
     pub fn remove(&self, id: &str) -> io::Result<()> {
         let _one = self.lock();
         let away = self.dir.join(format!(".weg-{}", random()?));
+        self.forget_owner(id)?;
         fs::rename(self.dir.join(id), &away)?;
         fs::remove_dir_all(away)?;
         sync_dir(&self.dir)

@@ -7,6 +7,8 @@ use keepass::db::{CustomDataItem, CustomDataValue, EntryId, EntryRef, History, T
 
 /// Travels in the vault itself, so whoever opens it can keep it up to date.
 const LINK: &str = "WyrmVault.Abgleich";
+/// What the server keeps about the account of this vault.
+const ACCOUNT: &str = "WyrmVault.Konto";
 
 type Deleted = std::collections::HashMap<uuid::Uuid, Option<NaiveDateTime>>;
 
@@ -61,24 +63,37 @@ fn tidy_history(new: &mut Database, before: [&Database; 2]) {
 impl Vault {
     /// The way to the server, if there is one.
     pub fn link(&self) -> Option<&str> {
-        match self.db.meta.custom_data.get(LINK)?.value.as_ref()? {
+        self.note(LINK)
+    }
+    pub fn set_link(&mut self, link: Option<&str>) -> Result<()> {
+        self.set_note(LINK, link)
+    }
+    /// Changes together with the master password.
+    pub fn account(&self) -> Option<&str> {
+        self.note(ACCOUNT)
+    }
+    pub fn set_account(&mut self, record: Option<&str>) -> Result<()> {
+        self.set_note(ACCOUNT, record)
+    }
+    fn note(&self, name: &str) -> Option<&str> {
+        match self.db.meta.custom_data.get(name)?.value.as_ref()? {
             CustomDataValue::String(s) => Some(s),
             _ => None,
         }
     }
-    pub fn set_link(&mut self, link: Option<&str>) -> Result<()> {
+    fn set_note(&mut self, name: &str, text: Option<&str>) -> Result<()> {
         self.may_write()?;
         let all = &mut self.db.meta.custom_data;
-        match link {
+        match text {
             Some(s) => {
                 let item = CustomDataItem {
                     value: Some(CustomDataValue::String(s.into())),
                     last_modification_time: Some(Times::now()),
                 };
-                all.insert(LINK.into(), item);
+                all.insert(name.into(), item);
             }
             None => {
-                all.remove(LINK);
+                all.remove(name);
             }
         }
         self.rev += 1;

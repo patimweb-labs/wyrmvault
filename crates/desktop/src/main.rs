@@ -13,6 +13,7 @@ mod lang;
 mod life;
 mod list;
 mod safe;
+mod share;
 mod shell;
 mod sync;
 #[allow(dead_code)]
@@ -258,6 +259,9 @@ enum Dialog {
     /// To a server, and away from it.
     Connect,
     Disconnect,
+    /// Folders for several people, perhaps to put an entry into one.
+    Share(Option<Uuid>),
+    Unshare(Uuid),
     Group(Option<Uuid>, String),
     /// All earlier versions.
     Versions,
@@ -302,8 +306,9 @@ struct App {
     /// The one until now, before changing it.
     old: Zeroizing<String>,
     /// The way to a vault on a server.
-    code: Zeroizing<String>,
     server: String,
+    name: String,
+    folder: Option<Uuid>,
     filter: Filter,
     letters: Letters,
     words: usize,
@@ -349,8 +354,9 @@ impl App {
             failed: None,
             typed: Default::default(),
             old: Default::default(),
-            code: Default::default(),
             server: String::new(),
+            name: String::new(),
+            folder: None,
             filter: Filter::All,
             letters: Default::default(),
             words: 6,
@@ -384,6 +390,13 @@ impl App {
             &[&long.to_string()],
         ))
     }
+    /// A link has to last until it is in the message to the other person.
+    fn copy_link(&mut self, s: &str) {
+        let mut c = self.safe.clip.lock().unwrap();
+        c.copy(s.to_owned().into(), 3600);
+        drop(c);
+        self.say(t("Link kopiert").into())
+    }
     /// Asks the system for a file. The window goes on meanwhile.
     fn find(&mut self, f: impl FnOnce() -> Option<Found> + Send + 'static) {
         if self.finding.is_some() {
@@ -413,7 +426,6 @@ impl App {
     fn wipe(&mut self) {
         self.typed = Default::default();
         self.old = Default::default();
-        self.code = Default::default();
     }
     /// Also without a window.
     fn mind(&mut self) {
@@ -792,7 +804,9 @@ impl App {
             if ui.add(b).clicked() {
                 self.pick_vault()
             }
-            let b = btn(icons::SERVER, "Vom eigenen Server holen", Tone::Plain).width(width);
+            ui.add_space(10.);
+            hint(ui, "Du hast schon ein Konto auf einem eigenen Server?");
+            let b = btn(icons::SERVER, "Anmelden", Tone::On).width(width);
             if ui.add(b).clicked() {
                 self.begin_join()
             }
@@ -870,7 +884,7 @@ impl App {
             {
                 self.begin_create()
             }
-            let b = btn(icons::SERVER, "Vom eigenen Server holen", Tone::Ghost);
+            let b = btn(icons::SERVER, "Anmelden", Tone::Ghost);
             if ui.add(b).clicked() {
                 self.begin_join()
             }

@@ -159,7 +159,8 @@ impl App {
             });
         });
         ui.add_space(10.);
-        let below = 3. * 44. + 8.;
+        let shares = o.vault.account().is_some() && Self::may(o);
+        let below = (3 + shares as u8) as f32 * 44. + 8.;
         let height = (ui.available_height() - below).max(80.);
         ScrollArea::vertical()
             .id_salt("groups")
@@ -169,6 +170,10 @@ impl App {
             .show(ui, |ui| self.filters(ui, o));
         ui.add_space(8.);
         let width = ui.available_width();
+        let b = btn(icons::USERS, "Teilen", Tone::Ghost).width(width);
+        if shares && ui.add(b).clicked() {
+            self.show_sharing(o, None)
+        }
         let b = btn(icons::SHIELD_CHECK, "Tresor", Tone::Ghost).width(width);
         if ui.add(b).clicked() {
             self.dialog = Some(Dialog::Vault)
@@ -207,7 +212,11 @@ impl App {
                 continue;
             }
             let f = Filter::Group(g.id);
-            rows.push((f, icons::FOLDER, g.name.clone(), g.depth - 1, g.entries));
+            let icon = match o.vault.folder_of(g.id) == Some(g.id) {
+                true => icons::USERS,
+                false => icons::FOLDER,
+            };
+            rows.push((f, icon, g.name.clone(), g.depth - 1, g.entries));
         }
         rows.push((
             Filter::Bin,
@@ -299,7 +308,9 @@ impl App {
                     }
                 };
                 // Room for the three buttons beside it.
-                let room = ((ui.available_width() - 3. * 48. - 70.) / 9.) as usize;
+                let shares = o.vault.account().is_some() && Self::may(o);
+                let buttons = (3 + shares as u8) as f32;
+                let room = ((ui.available_width() - buttons * 48. - 70.) / 9.) as usize;
                 if now.chars().count() > room {
                     now = now.chars().take(room).chain(['…']).collect()
                 }
@@ -319,6 +330,10 @@ impl App {
                     let b = icon_btn(icons::SHIELD_CHECK, "Tresor", Tone::Ghost);
                     if ui.add(b).clicked() {
                         self.dialog = Some(Dialog::Vault)
+                    }
+                    let b = icon_btn(icons::USERS, "Teilen", Tone::Ghost);
+                    if shares && ui.add(b).clicked() {
+                        self.show_sharing(o, None)
                     }
                 });
             });
@@ -506,6 +521,7 @@ impl App {
             return;
         };
         let full = Self::may(o) && o.trouble != Some(Error::Changed);
+        let shared = o.vault.folder_of(i.group);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(52., 52.), Sense::hover());
             avatar(
@@ -526,7 +542,11 @@ impl App {
                             true => self.dialog = Some(Dialog::Delete(i.id)),
                             false => {
                                 self.delete(o, i.id);
-                                self.say(t("Liegt jetzt im Papierkorb").into())
+                                let text = match shared.is_some() {
+                                    true => "Liegt jetzt bei allen im Papierkorb",
+                                    false => "Liegt jetzt im Papierkorb",
+                                };
+                                self.say(t(text).into())
                             }
                         }
                     }
@@ -551,6 +571,11 @@ impl App {
                             }
                         }
                     }
+                    let may = !i.binned && shared.is_none() && o.vault.account().is_some();
+                    let b = icon_btn(icons::USERS, "Teilen", Tone::Ghost);
+                    if may && ui.add(b).clicked() {
+                        self.show_sharing(o, Some(i.id))
+                    }
                     let tone = if i.favourite { Tone::On } else { Tone::Ghost };
                     if !i.binned && ui.add(icon_btn(icons::STAR, "Favorit", tone)).clicked() {
                         let mut d = s.draft.clone();
@@ -564,6 +589,12 @@ impl App {
                 });
             });
         });
+        if let Some(g) = shared.and_then(|s| o.groups.iter().find(|g| g.id == s)) {
+            ui.horizontal(|ui| {
+                icon_label(ui, icons::USERS, 14., look().mint);
+                hint(ui, &tf("Geteilt: {}", &[&g.name]))
+            });
+        }
         ui.add_space(12.);
         let d = s.draft.clone();
         self.value(ui, &mut s.bare, "Benutzername", &d.user, false);
@@ -733,7 +764,7 @@ impl App {
             });
         ui.add_space(2.);
     }
-    fn change(&mut self, o: &mut Open, id: Uuid, d: &Draft) {
+    pub(super) fn change(&mut self, o: &mut Open, id: Uuid, d: &Draft) {
         match o.vault.change(id, d) {
             Ok(()) => {
                 o.read();
