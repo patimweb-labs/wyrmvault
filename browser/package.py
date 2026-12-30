@@ -18,5 +18,5 @@ for target in ["chrome", "firefox"]:
         }}
     with ZipFile(out / f"wyrmvault-{target}.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2))
-        for name in ["popup.html", "popup.css", "popup.js", "worker.js", "icon.png"]:
+        for name in ["popup.html", "popup.css", "popup.js", "worker.js", "passkey-page.js", "passkey-link.js", "icon.png"]:
             archive.write(source / name, name)

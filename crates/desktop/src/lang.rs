@@ -112,6 +112,7 @@ mod tests {
     fn no_text_is_forgotten() {
         let sources = [
             include_str!("main.rs"),
+            include_str!("bridge.rs"),
             include_str!("browser.rs"),
             include_str!("import.rs"),
             include_str!("health.rs"),
@@ -150,6 +151,9 @@ mod tests {
         assert!(missing.is_empty(), "{missing:#?}");
     }
     const IGNORED: &[&str] = &[
+        "Microsoft Edge",
+        "Library/Application Support",
+        "Library/Application Support/Google/Chrome",
         "WyrmVault {version} · GPL-3.0",
         "WyrmVault {n}.keyx",
         "AES-KDF, {rounds}",

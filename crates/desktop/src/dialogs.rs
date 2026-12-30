@@ -493,6 +493,7 @@ impl App {
                     });
                     ui.add_space(4.);
                     self.life_settings(ui);
+                    self.browser_settings(ui);
                     ui.add_space(6.);
                     self.update_settings(ui);
                 });

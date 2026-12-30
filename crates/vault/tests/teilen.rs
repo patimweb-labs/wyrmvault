@@ -300,3 +300,24 @@ fn nothing_gets_lost_in_many_random_days() {
         again(b, "b");
     }
 }
+#[test]
+fn a_passkey_is_for_both() {
+    let (mut a, ga, mut b, gb, mut s, id) = both();
+    let p = wyrmvault_core::Passkey {
+        site: "laden.example".into(),
+        user: "mia".into(),
+        id: "AAAA".into(),
+        handle: "Nw".into(),
+        key: Zeroizing::new("-----BEGIN PRIVATE KEY-----\nAA==\n".into()),
+    };
+    a.add_passkey(Some(id), &p).unwrap();
+    assert!(a.add_passkey(Some(id), &p).is_err());
+    // Editing the entry leaves it alone.
+    set(&mut a, id, "2");
+    trade(&mut a, ga, &mut s);
+    trade(&mut b, gb, &mut s);
+    let b = again(&b, "b");
+    let all = b.passkeys("laden.example");
+    assert!(all.len() == 1 && all[0].1 == p);
+    assert!(b.passkeys("example").is_empty());
+}

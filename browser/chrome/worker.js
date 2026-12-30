@@ -64,7 +64,37 @@ async function start(id) {
   return await inject(login) ? "✓" : "?";
 }
 
+// Passkeys nur auf Wunsch: Dafür muss die Erweiterung auf jeder Seite mitlaufen.
+const PASSKEYS = [
+  { id: "passkey-page", js: ["passkey-page.js"], world: "MAIN" },
+  { id: "passkey-link", js: ["passkey-link.js"], world: "ISOLATED" },
+].map(s => ({ ...s, matches: ["https://*/*"], runAt: "document_start", persistAcrossSessions: true }));
+const EVERYWHERE = { origins: ["https://*/*"] };
+async function passkeys(on) {
+  const ids = PASSKEYS.map(p => p.id);
+  const there = await api.scripting.getRegisteredContentScripts({ ids });
+  if (there.length) await api.scripting.unregisterContentScripts({ ids: there.map(p => p.id) });
+  if (on && await api.permissions.contains(EVERYWHERE)) await api.scripting.registerContentScripts(PASSKEYS);
+}
+async function passkey(ask, sender) {
+  const { origin, protocol } = new URL(sender.url);
+  if (sender.frameId !== 0 || protocol !== "https:" || !sender.tab?.active) return null;
+  const answer = await api.runtime.sendNativeMessage("dev.patimweb.wyrmvault", { origin, passkey: ask });
+  const now = await api.tabs.get(sender.tab.id);
+  return new URL(now.url).origin === origin ? answer : null;
+}
+
 api.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (msg?.passkey && sender.id === api.runtime.id) {
+    if (busy) { respond(null); return; }
+    busy = true;
+    passkey(msg.passkey, sender).catch(() => null).then(respond).finally(() => { busy = false; });
+    return true;
+  }
+  if (sender.url === api.runtime.getURL("popup.html") && typeof msg?.passkeys === "boolean") {
+    passkeys(msg.passkeys).then(() => respond(true), () => respond(false));
+    return true;
+  }
   if (sender.url !== api.runtime.getURL("popup.html") || !Number.isInteger(msg?.id)) return;
   if (busy) { respond(false); return; }
   busy = true;

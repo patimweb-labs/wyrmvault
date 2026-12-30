@@ -343,7 +343,7 @@ pub fn in_dock(_on: bool) {
 pub mod login {
     use super::*;
     /// After an update the running file has another name for a moment.
-    fn program() -> Result<PathBuf> {
+    pub fn program() -> Result<PathBuf> {
         let exe = std::env::current_exe()?;
         let text = exe.to_string_lossy();
         Ok(match text.strip_suffix(" (deleted)") {

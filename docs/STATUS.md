@@ -126,3 +126,10 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - UTF-8-CSV mit Komma, Kopfzeile und maximal 5.000 Datensätzen bzw. 4 MiB. Getestet mit synthetischen Bitwarden- und 1Password-Spalten. Titel, Benutzername, Passwort, URL, Notiz, Favorit und kompatible TOTP-Angaben werden je nach vorhandenen Spalten übernommen. Zusatzfelder, Ordner, Karten und Anhänge werden nicht migriert. Der Import erstellt nach Bestätigung eine neue Gruppe CSV, auch bei erneutem Import. Die unverschlüsselte Quelldatei bleibt bestehen.
 - Anhänge bis 8 MiB je neuer Datei. Der Export schreibt eine unverschlüsselte Datei an einen selbst gewählten Ort und überschreibt keine vorhandene Datei.
 - [Browser-Einrichtung](../browser/README.md). Linux mit Chrome for Testing, separatem Profil, Xvfb und synthetischer HTTPS-Seite bis einschließlich Formularausfüllung geprüft. Firefox, Windows und macOS sowie externe Sicherheitsprüfung stehen aus.
+
+## Passkeys
+
+- Chromium 1254 mit eigenem Profil, Xvfb und nachgestellter HTTPS-Seite: anlegen, anmelden mit und ohne Vorgabe des Schlüssels, doppelten Passkey erkennen. Öffentlicher Schlüssel, Signatur, Domain-Hash und Herkunft mit Node nachgerechnet. KeePassXC liest die Felder.
+- `cargo test -p wyrmvault passkey` prüft Domains und Signatur, `cargo test -p wyrmvault-core --test teilen` das Teilen, `node --test browser/worker.test.cjs` die Formularregeln.
+- **Nicht geprüft:** echte Webseiten, Firefox, Windows und macOS, der Haken im Fenster der Erweiterung mit der echten Nachfrage des Browsers.
+- **Lücke:** Browser aus Flatpak und Snap können die App nicht starten. Die Erweiterung ist in keinem Store.

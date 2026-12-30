@@ -41,6 +41,8 @@ Die Datei auf dem Gerät bleibt die Grundlage. Der Server bewahrt nur verschlüs
 
 **Einladung zum Ordner.** `https://server/#t.…` enthält 32 Byte Zufall. Der Server bewahrt dafür höchstens sieben Tage ein versiegeltes Päckchen mit dem Geheimnis des Ordners auf und löscht es beim Annehmen. Es gibt keine öffentlichen Schlüssel, die er austauschen könnte. Wer den Link vorher abfängt, kann ihn einlösen, die eigentliche Person merkt es, weil er dann nicht mehr gilt.
 
+**Passkeys.** Die Erweiterung ersetzt `navigator.credentials.create` und `get` und reicht die Anfrage per Native Messaging an die App. Die Herkunft kommt aus `sender.url` des Browsers. Die App prüft sie gegen die Liste öffentlicher Endungen, setzt `clientDataJSON` und `authenticatorData` selbst zusammen und signiert mit P-256. Das Skript in der Seite sieht nie einen privaten Schlüssel.
+
 **Webseite.** Derselbe Kern als WebAssembly in einem eigenen Worker, ohne fremde Quellen, mit strenger Inhaltsrichtlinie. Im Browser bleibt auf Wunsch nur der Benutzername. Wer den Server übernimmt, kann die Seite selbst austauschen.
 
 **Anders als geplant:** kein OIDC und keine SQLite. Eine Datei je Fassung ersetzt die Datenbank. Geräte sind nicht einzeln angemeldet und lassen sich deshalb nur alle zusammen aussperren.

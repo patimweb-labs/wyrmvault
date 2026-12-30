@@ -165,7 +165,11 @@ impl Vault {
     }
     pub fn extras(&self, id: Uuid) -> Result<Vec<Extra>> {
         let e = self.entry(id)?;
-        let known = |n: &str| fields::KNOWN_FIELDS.contains(&n) || n == fields::OTP;
+        let known = |n: &str| {
+            fields::KNOWN_FIELDS.contains(&n)
+                || n == fields::OTP
+                || n.starts_with(crate::passkey::PREFIX)
+        };
         let mut all: Vec<_> = e
             .fields
             .iter()
@@ -176,6 +180,13 @@ impl Vault {
                 value: v.get().clone().into(),
             })
             .collect();
+        if let Some(p) = self.passkey(id) {
+            all.push(Extra::Field {
+                name: "Passkey".into(),
+                hidden: false,
+                value: format!("{} · {}", p.site, p.user).into(),
+            })
+        }
         all.extend(e.attachments_named().map(|(n, a)| Extra::File {
             name: n.into(),
             size: a.data.get().len(),
@@ -241,7 +252,7 @@ impl Vault {
         Ok(())
     }
     /// Puts the present state of an entry into its history.
-    fn keep_state(&mut self, id: Uuid) {
+    pub(crate) fn keep_state(&mut self, id: Uuid) {
         let most = self.db.meta.history_max_items.unwrap_or(10);
         let mut e = self.db.entry_mut(EntryId::from_uuid(id)).unwrap();
         let mut before: Entry = (*e).clone();

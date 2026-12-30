@@ -1,6 +1,7 @@
 //! WyrmVault: keeps passwords in a file that belongs to you.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod ask;
+mod bridge;
 mod browser;
 mod clip;
 mod dialogs;
@@ -12,6 +13,7 @@ mod import;
 mod lang;
 mod life;
 mod list;
+mod passkey;
 mod safe;
 mod share;
 mod shell;
