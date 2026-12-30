@@ -6,9 +6,18 @@ name: Deploy wyrmvault
 #
 # Der Proxy davor macht HTTPS. Die Tresore liegen im Volume wyrmvault_daten.
 
-# Vorerst nur von Hand: Auf dem Server muss zuerst
-# /opt/docker_files/wyrmvault_data/.env liegen, Vorlage ist .env.example.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/server/**'
+      - 'crates/sync/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.gitea/workflows/deploy.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
   workflow_dispatch:
 
 concurrency:

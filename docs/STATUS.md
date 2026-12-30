@@ -59,7 +59,7 @@ bash crates/web/build.sh                         # Browserteil neu bauen
 - Container: 85 MB, schreibgeschützt, ohne Rechte, Benutzer 10001, etwa 2 MB Arbeitsspeicher im Leerlauf.
 - Gefunden und behoben: Die Bibliothek hängte bei jedem Zusammenführen dieselben früheren Fassungen noch einmal an, wenn sie in derselben Sekunde entstanden.
 - **Nicht geprüft:** Firefox, Safari und Browser auf echten Telefonen, echte Geräte über das Internet, Windows und macOS von Hand, lange Laufzeit, sehr große Tresore.
-- **Noch nicht in Betrieb:** Der Server läuft bisher nur im Test. Der Deploy startet von Hand und braucht vorher die `.env` auf dem Server und eine Adresse mit HTTPS.
+- Ein Push auf `main` baut den Server auf dem Homeserver neu. Vorher muss dort die `.env` liegen.
 - **Grenzen:** kein Teilen mit anderen, einzelne Geräte lassen sich nicht aussperren. Anhänge lassen sich auf der Webseite nur herunterladen. Die Chrome-Erweiterung spricht weiter nur mit der App.
 
 ## V0 · Format
