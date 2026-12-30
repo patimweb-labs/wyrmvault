@@ -43,7 +43,13 @@ async fn a_vault_comes_and_goes() {
         assert_eq!(c.put(&l, &one, b"alt").err(), Some(Error::Changed));
         assert_eq!(c.fetch(&l, Some(&one)).unwrap().unwrap().vault, b"zwei");
         let big = vec![1; 2 << 20];
-        assert_eq!(c.put(&l, &two, &big).err(), Some(Error::TooBig));
+        // The reason arrives although the server says no while it is sent.
+        for _ in 0..20 {
+            assert_eq!(c.put(&l, &two, &big).err(), Some(Error::TooBig));
+        }
+        let other = Link::new(&at).unwrap();
+        assert_eq!(c.put(&other, &two, &big).err(), Some(Error::NotThere));
+        assert_eq!(c.create(&other, "falsch", &big).err(), Some(Error::Refused));
         let mut last = two;
         for i in 0..5 {
             last = c.put(&l, &last, &[i]).unwrap()

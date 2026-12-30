@@ -3,12 +3,14 @@
 mod store;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
+use http_body_util::BodyExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -161,10 +163,34 @@ async fn work<T: Send + 'static>(
         })
 }
 async fn vault(State(s): State<Shared>, Path(id): Path<String>, r: Request) -> Response {
-    answer(s, id, r).await.unwrap_or_else(|e| e.into_response())
+    let (head, mut body) = r.into_parts();
+    let most = s.largest * 2;
+    match answer(s, id, head, &mut body).await {
+        Ok(r) => r,
+        Err(e) => {
+            // Who is still sending would only see a broken connection and
+            // never the reason.
+            let _ = tokio::time::timeout(Duration::from_secs(30), rest(&mut body, most)).await;
+            e.into_response()
+        }
+    }
 }
-async fn answer(s: Shared, id: String, r: Request) -> Result<Response, StatusCode> {
-    let (head, body) = r.into_parts();
+/// Thrown away as it comes.
+async fn rest(body: &mut Body, most: usize) {
+    let mut seen = 0;
+    while let Some(Ok(f)) = body.frame().await {
+        seen += f.data_ref().map_or(0, |d| d.len());
+        if seen > most {
+            return;
+        }
+    }
+}
+async fn answer(
+    s: Shared,
+    id: String,
+    head: Parts,
+    body: &mut Body,
+) -> Result<Response, StatusCode> {
     let h = &head.headers;
     let token = text(h, "authorization").and_then(|a| a.strip_prefix("Bearer "));
     let token = token
@@ -222,18 +248,29 @@ async fn answer(s: Shared, id: String, r: Request) -> Result<Response, StatusCod
         _ => Err(StatusCode::METHOD_NOT_ALLOWED),
     }
 }
-async fn read(h: &HeaderMap, body: Body, largest: usize) -> Result<Vec<u8>, StatusCode> {
+async fn read(h: &HeaderMap, body: &mut Body, largest: usize) -> Result<Vec<u8>, StatusCode> {
     let large = StatusCode::PAYLOAD_TOO_LARGE;
     let said = text(h, "content-length").and_then(|l| l.parse::<usize>().ok());
     if said.is_some_and(|l| l > largest) {
         return Err(large);
     }
-    let all = tokio::time::timeout(Duration::from_secs(90), to_bytes(body, largest));
-    let all = all.await.map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
-    let all = all.map_err(|_| large)?;
+    let all = async {
+        let mut all = vec![];
+        while let Some(f) = body.frame().await {
+            let f = f.map_err(|_| StatusCode::BAD_REQUEST)?;
+            let Some(d) = f.data_ref() else { continue };
+            if all.len() + d.len() > largest {
+                return Err(large);
+            }
+            all.extend_from_slice(d)
+        }
+        Ok(all)
+    };
+    let all = tokio::time::timeout(Duration::from_secs(90), all).await;
+    let all = all.map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
     // Whatever this is, it is no vault of ours.
     match all.starts_with(b"WVS1") {
-        true => Ok(all.into()),
+        true => Ok(all),
         false => Err(StatusCode::BAD_REQUEST),
     }
 }
