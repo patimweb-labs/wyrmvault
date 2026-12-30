@@ -138,3 +138,7 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 ## Fenstergrößen
 
 App mit Mustertresor von 360 bis 1900 Punkten Breite angesehen: eine Spalte unter 680, zwei bis 980, darüber drei, die mitwachsen. Einträge und Anmeldung stehen in breiten Fenstern in der Mitte. Kleinste Größe 360 × 480.
+
+## Veröffentlichen
+
+Erst `main` pushen und warten, bis der Stand auf GitHub liegt, dann den Tag pushen. Kommen beide direkt nacheinander, kann der ältere Abgleich von Gitea den Tag auf GitHub wieder löschen (so geschehen bei 0.5.0).
