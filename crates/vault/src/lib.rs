@@ -2,6 +2,7 @@
 mod entries;
 pub mod generator;
 mod guard;
+pub mod import;
 mod merge;
 pub mod otp;
 pub mod passkey;

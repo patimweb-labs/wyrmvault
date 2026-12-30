@@ -8,7 +8,7 @@ Ein Passworttresor, der dir gehört: eine verschlüsselte Datei auf deinem Gerä
 
 > **Frühe Version, noch nicht für echte Passwörter.** Die App läuft auf Linux und ist gegen KeePassXC geprüft. Es fehlen Tests auf Windows und macOS und eine unabhängige Sicherheitsprüfung. Was geprüft ist, steht in [docs/STATUS.md](docs/STATUS.md).
 
-[Browser-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, CSV-Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
+[Browser-Erweiterung einrichten](browser/README.md) · [Passwortcheck, Sicherungen, Import und Anhänge](docs/STATUS.md#lokaler-ausbau)
 
 ## Installieren
 
@@ -40,6 +40,10 @@ gh attestation verify WyrmVault-Linux.deb --repo patimweb-labs/wyrmvault
 | Öffnen | Generator |
 | --- | --- |
 | ![Der gesperrte Tresor zeigt nur seinen Namen und ein Passwortfeld](docs/start.png) | ![Generator für Zeichen oder Wörter mit Angabe der Stärke](docs/generator.png) |
+
+## Umziehen
+
+Im bisherigen Programm exportieren, dann in der App unter **Tresor → Importieren** oder auf der Webseite unter **Konto → Aus einem anderen Programm importieren** die Datei wählen. Es gehen Bitwarden, 1Password, Proton Pass, Enpass und die CSV-Dateien von LastPass, Dashlane, NordPass, KeePassXC und den Browsern. Den Export ohne Verschlüsselung anlegen und danach löschen, darin steht alles offen lesbar.
 
 ## Mehrere Geräte, Browser und Familie
 

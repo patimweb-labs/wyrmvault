@@ -123,7 +123,7 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - Der Passwortcheck bewertet Stärke und Wiederverwendung lokal. Der Jahreshinweis bezieht sich auf den letzten Änderungszeitpunkt des gesamten Eintrags. Die Liste enthält nur auffällige Einträge.
 - Der Tresorwechsel sperrt die aktuelle Datei. Bis zu 20 zuletzt geöffnete Pfade werden im lokalen Profil geführt. Die Sicherungserinnerung berücksichtigt nur Kopien, die in dieser App auf diesem Gerät erstellt wurden. Die Prüfung versucht, die gewählte KDBX-Datei mit den aktuellen Schlüsseln zu öffnen.
 - Bei Fehlern während des Sperrens versucht die App eine verschlüsselte Rettungskopie neben dem Tresor und danach im Profil unter `recovery/`. Ohne beschreibbaren Speicherplatz können Änderungen verloren gehen.
-- UTF-8-CSV mit Komma, Kopfzeile und maximal 5.000 Datensätzen bzw. 4 MiB. Getestet mit synthetischen Bitwarden- und 1Password-Spalten. Titel, Benutzername, Passwort, URL, Notiz, Favorit und kompatible TOTP-Angaben werden je nach vorhandenen Spalten übernommen. Zusatzfelder, Ordner, Karten und Anhänge werden nicht migriert. Der Import erstellt nach Bestätigung eine neue Gruppe CSV, auch bei erneutem Import. Die unverschlüsselte Quelldatei bleibt bestehen.
+- Import in App und Webseite: Bitwarden (.json, auch von Organisationen, und .csv), 1Password (.1pux, .csv), Proton Pass (.json, .zip), Enpass (.json) sowie .csv von LastPass, Dashlane, NordPass, KeePassXC, RoboForm, Chrome, Edge, Brave, Firefox und Safari. Ordner, weitere Adressen, Zusatzfelder, Karten und Personen kommen mit, bei Bitwarden auch Passkeys (P-256) und frühere Passwörter. Unbekannte Spalten werden zu Zusatzfeldern. Höchstens 10.000 Einträge und 32 MiB. Alles landet in einer neuen Gruppe mit dem Namen des Programms, auch bei erneutem Import. Verschlüsselte Exporte, Anhänge und Keeper gehen nicht. `cargo test -p wyrmvault-core --test import`, geprüft mit nachgebauten Dateien nach den veröffentlichten Formaten, **nicht** mit echten Exporten der Programme.
 - Anhänge bis 8 MiB je neuer Datei. Der Export schreibt eine unverschlüsselte Datei an einen selbst gewählten Ort und überschreibt keine vorhandene Datei.
 - [Browser-Einrichtung](../browser/README.md). Linux mit Chrome for Testing, separatem Profil, Xvfb und synthetischer HTTPS-Seite bis einschließlich Formularausfüllung geprüft. Firefox, Windows und macOS sowie externe Sicherheitsprüfung stehen aus.
 
@@ -134,3 +134,7 @@ Argon2id, Release, dieser Rechner: 64 MiB × 10 Runden 0,07 s · 256 MiB × 3 Ru
 - `cargo test -p wyrmvault-core passkey` prüft Domains und Signatur, `--test teilen` das Teilen.
 - **Nicht geprüft:** echte Webseiten, Edge und Brave, Firefox, Windows und macOS, Browser aus Flatpak, die Bildschirmsperre.
 - **Lücken:** nicht in den Stores, deshalb Entwicklermodus und keine Updates von selbst. In Firefox nur über die App.
+
+## Fenstergrößen
+
+App mit Mustertresor von 360 bis 1900 Punkten Breite angesehen: eine Spalte unter 680, zwei bis 980, darüber drei, die mitwachsen. Einträge und Anmeldung stehen in breiten Fenstern in der Mitte. Kleinste Größe 360 × 480.

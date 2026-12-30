@@ -424,8 +424,32 @@ function account() {
     h('div', { class: 'field' }, h('div', { class: 'grow' }, h('small', {}, t('Angemeldet als')), S.me.name)),
     h('p', { class: 'hint' }, t('In der App meldest du dich mit derselben Adresse, demselben Namen und demselben Masterpasswort an.')),
     h('div', { class: 'field' }, h('div', { class: 'grow' }, h('small', {}, t('Adresse')), location.origin), small('COPY', 'Kopieren', () => copy(location.origin, true))),
-    change, people));
+    button('FOLDER', 'Aus einem anderen Programm importieren', () => bring()), change, people));
   if (S.me.admin) persons(people).catch(e => say(e.message));
+}
+/// Erst zeigen, was in der Datei ist, dann übernehmen.
+function bring() {
+  const file = h('input', { id: 'export', type: 'file', accept: '.json,.csv,.1pux,.zip', hidden: true, onchange: async () => {
+    const f = file.files[0];
+    if (!f) return;
+    try {
+      if (f.size > 32 << 20) throw new Error('Die Datei ist zu groß');
+      const data = new Uint8Array(await f.arrayBuffer());
+      const [from, count, skipped, passkeys, lost] = await ask('look', { data });
+      const line = (text, n) => n > 0 && h('p', { class: 'hint' }, `${t(text)}: ${n}`);
+      panel('Importieren', h('p', {}, h('b', {}, `${from}: ${count} ${t('Einträge')}`)),
+        line('Mit Passkey', passkeys), line('Nicht übertragbare Passkeys', lost), line('Übersprungen', skipped),
+        h('p', { class: 'warn' }, t('Anhänge kommen nicht mit. Lösche die exportierte Datei danach, darin steht alles offen lesbar.')),
+        gate([], 'Importieren', async () => {
+          S.filter = await ask('import', { data });
+          await choose(null);
+          await changed('Importiert');
+        }), button('X', 'Abbrechen', () => account(), 'ghost'));
+    } catch (e) { say(e.message); }
+  } });
+  panel('Importieren', h('p', {}, t('Exportiere deine Passwörter im bisherigen Programm und wähle die Datei hier aus.')),
+    h('p', { class: 'hint' }, t('Bitwarden: Einstellungen, Tresor exportieren, Format .json. 1Password: .1pux. Proton Pass und Enpass: .json. LastPass, Dashlane, NordPass, KeePassXC, Chrome, Firefox, Safari und andere: .csv. Immer ohne Verschlüsselung.')),
+    button('PAPERCLIP', 'Datei wählen', () => file.click(), 'main'), file, button('ARROW_LEFT', 'Zurück', () => account(), 'ghost'));
 }
 /// Rechts etwas anderes zeigen als einen Eintrag.
 function panel(title, ...kids) {

@@ -229,6 +229,44 @@ impl Vault {
         self.rev += 1;
         Ok(id)
     }
+    /// For new entries. No other field is replaced, and none that has a meaning.
+    pub(crate) fn set_field(
+        &mut self,
+        id: Uuid,
+        name: &str,
+        value: &str,
+        hide: bool,
+    ) -> Result<()> {
+        let mut e = self
+            .db
+            .entry_mut(EntryId::from_uuid(id))
+            .ok_or(Error::Gone)?;
+        let taken = |n: &str| {
+            let special = [crate::passkey::PREFIX, "WyrmVault."];
+            fields::KNOWN_FIELDS
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(n))
+                || n.eq_ignore_ascii_case(fields::OTP)
+                || special.iter().any(|s| n.starts_with(s))
+                || e.fields.contains_key(n)
+        };
+        let base = if name.is_empty() { "Feld" } else { name };
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{base} {n}");
+            if base.starts_with("WyrmVault.") || base.starts_with(crate::passkey::PREFIX) {
+                name = format!("({base}) {n}")
+            }
+            n += 1
+        }
+        match hide {
+            true => e.set_protected(name, value),
+            false => e.set_unprotected(name, value),
+        }
+        self.rev += 1;
+        Ok(())
+    }
     /// The state before goes into the history of the entry.
     pub fn change(&mut self, id: Uuid, d: &Draft) -> Result<()> {
         self.may_write()?;

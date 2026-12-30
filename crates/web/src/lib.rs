@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use wyrmvault_core::generator::{self, Letters};
-use wyrmvault_core::{Draft, Error, Extra, Key, Strength, Uuid, Vault, otp, passkey, when};
+use wyrmvault_core::{Draft, Error, Extra, Key, Strength, Uuid, Vault, import, otp, passkey, when};
 use wyrmvault_sync::{Account, Common, Link, name_of, number};
 
 #[global_allocator]
@@ -438,6 +438,24 @@ impl Web {
         let (w, _) = wanted(wish, origin)?;
         let p = self.vault.passkey(id(entry)?).ok_or(Error::Gone)?;
         Ok(json(&passkey::sign(&w, origin, &p)?))
+    }
+    /// What an export of another program would bring.
+    pub fn look(&self, data: &[u8]) -> Answer<String> {
+        let b = import::read(data)?;
+        Ok(json(&(
+            b.from,
+            b.rows.len(),
+            b.skipped,
+            b.passkeys(),
+            b.lost,
+        )))
+    }
+    /// Returns the new group.
+    pub fn take_in(&mut self, data: &[u8]) -> Answer<String> {
+        let mut new = self.vault.clone();
+        let group = new.take_in(import::read(data)?)?;
+        self.vault = new;
+        Ok(group.to_string())
     }
     pub fn file(&self, entry: &str, name: &str) -> Answer<Vec<u8>> {
         Ok(self.vault.attachment(id(entry)?, name)?)

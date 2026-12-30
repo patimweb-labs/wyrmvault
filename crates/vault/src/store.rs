@@ -35,6 +35,9 @@ pub enum Error {
     Gone,
     Otp,
     Qr,
+    /// Exports of others.
+    Sealed,
+    Foreign,
     /// Between the devices.
     Code,
     Address,
@@ -74,6 +77,8 @@ impl std::fmt::Display for Error {
             Self::Otp => "Das ist kein Schlüssel für Authenticator-Codes",
             Self::Qr => "Kein QR-Code für Authenticator-Codes gefunden",
             Self::Gone => "Den Eintrag gibt es nicht mehr",
+            Self::Sealed => "Dieser Export ist verschlüsselt. Exportiere noch einmal ohne Verschlüsselung",
+            Self::Foreign => "Diesen Export kennt WyrmVault nicht",
             Self::Code => "Der Verbindungscode stimmt nicht",
             Self::Address => "Das ist keine Adresse mit https",
             Self::Offline => "Der Server ist nicht erreichbar",

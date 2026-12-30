@@ -17,6 +17,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub(crate) const PREFIX: &str = "KPEX_PASSKEY";
+/// More addresses of an entry, as KeePassXC writes them: with `_1` and so on.
+pub(crate) const URLS: &str = "KP2A_URL";
 const USER: &str = "KPEX_PASSKEY_USERNAME";
 const ID: &str = "KPEX_PASSKEY_CREDENTIAL_ID";
 const KEY: &str = "KPEX_PASSKEY_PRIVATE_KEY_PEM";
@@ -83,10 +85,21 @@ impl Vault {
         };
         let owner = |h: &str| psl::domain_str(h).map(str::to_owned);
         let mut all: Vec<_> = self.items().into_iter().filter(|i| !i.binned).collect();
-        all.retain(|i| {
-            host(&i.url).is_some_and(|o| o == h || owner(&o).is_some() && owner(&o) == owner(&h))
-        });
-        all.sort_by_key(|i| host(&i.url).as_ref() != Some(&h));
+        let hosts = |i: &Item| -> Vec<String> {
+            let e = self.db.entry(EntryId::from_uuid(i.id));
+            let more = e.iter().flat_map(|e| e.fields.iter());
+            let more = more
+                .filter(|f| f.0.starts_with(URLS))
+                .map(|f| f.1.get().as_str());
+            std::iter::once(i.url.as_str())
+                .chain(more)
+                .filter_map(host)
+                .collect()
+        };
+        let own = owner(&h);
+        let near = |o: &String| *o == h || own.is_some() && owner(o) == own;
+        all.retain(|i| hosts(i).iter().any(near));
+        all.sort_by_cached_key(|i| !hosts(i).contains(&h));
         all
     }
     /// Into an entry that has none, or into a new one.
@@ -123,7 +136,7 @@ impl Vault {
     }
 }
 /// Also of addresses that were typed without `https://`.
-fn host(url: &str) -> Option<String> {
+pub(crate) fn host(url: &str) -> Option<String> {
     let full = match url.contains("://") {
         true => url.to_owned(),
         false => format!("https://{url}"),

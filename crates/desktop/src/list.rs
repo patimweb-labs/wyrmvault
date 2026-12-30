@@ -50,7 +50,7 @@ impl App {
             });
         };
         if wide {
-            let r = part(236.);
+            let r = part((area.width() * 0.17).clamp(220., 290.));
             show(ui, r, true, &mut |ui| self.groups(ui, o, lock));
         }
         let one = o.shown.is_some() || o.edit.is_some();
@@ -62,7 +62,10 @@ impl App {
             });
             return;
         }
-        let r = part(if wide { 330. } else { 290. });
+        let r = part(match wide {
+            true => (area.width() * 0.25).clamp(300., 440.),
+            false => (area.width() * 0.4).clamp(290., 360.),
+        });
         show(ui, r, true, &mut |ui| self.entries(ui, o, wide, lock));
         let r = part(area.right() - r.right());
         show(ui, r, false, &mut |ui| self.right(ui, o, false));
@@ -488,32 +491,37 @@ impl App {
             .id_salt("one")
             .auto_shrink(false)
             .show(ui, |ui| {
-                let width = ui.available_width().min(640.);
-                ui.set_max_width(width);
-                if o.edit.is_some() {
-                    return self.form(ui, o, width);
-                }
-                let Some(mut s) = o.shown.take() else {
-                    return ui
-                        .vertical_centered(|ui| {
-                            ui.add_space(ui.ctx().content_rect().height() * 0.3);
-                            icon_label(ui, icons::SHIELD_CHECK, 40., look().edge);
-                            hint(ui, "Wähle links einen Eintrag.");
-                        })
-                        .inner;
-                };
-                if narrow
-                    && ui
-                        .add(btn(icons::ARROW_LEFT, "Zurück", Tone::Ghost))
-                        .clicked()
-                {
-                    return;
-                }
-                self.one(ui, o, &mut s);
-                // Something else may be shown by now.
-                if o.shown.is_none() && o.items.iter().any(|i| i.id == s.id) {
-                    o.shown = Some(s)
-                }
+                // In the middle, and never so wide that name and button lose each other.
+                let room = ui.available_rect_before_wrap();
+                let width = room.width().min(720.);
+                let left = room.left() + (room.width() - width) / 2.;
+                let part = Rect::from_min_size(pos2(left, room.top()), vec2(width, room.height()));
+                ui.scope_builder(UiBuilder::new().max_rect(part), |ui| {
+                    if o.edit.is_some() {
+                        return self.form(ui, o, width);
+                    }
+                    let Some(mut s) = o.shown.take() else {
+                        return ui
+                            .vertical_centered(|ui| {
+                                ui.add_space(ui.ctx().content_rect().height() * 0.3);
+                                icon_label(ui, icons::SHIELD_CHECK, 40., look().edge);
+                                hint(ui, "Wähle links einen Eintrag.");
+                            })
+                            .inner;
+                    };
+                    if narrow
+                        && ui
+                            .add(btn(icons::ARROW_LEFT, "Zurück", Tone::Ghost))
+                            .clicked()
+                    {
+                        return;
+                    }
+                    self.one(ui, o, &mut s);
+                    // Something else may be shown by now.
+                    if o.shown.is_none() && o.items.iter().any(|i| i.id == s.id) {
+                        o.shown = Some(s)
+                    }
+                })
             });
     }
     fn one(&mut self, ui: &mut Ui, o: &mut Open, s: &mut Shown) {

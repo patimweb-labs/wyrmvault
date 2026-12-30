@@ -18,7 +18,7 @@ pub enum Task {
     Failed(Error),
 }
 pub struct Open {
-    pub batch: Option<import::Batch>,
+    pub batch: Option<wyrmvault_core::import::Batch>,
     pub report: Option<health::Report>,
     pub(super) session: Arc<()>,
     /// To other devices, if there is a server.

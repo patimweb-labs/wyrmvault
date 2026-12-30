@@ -192,7 +192,31 @@ const [ADA, FREYA, NEU] = ['Kiesel Laterne Sprotte Umweg', 'Moos Trompete Gabel 
   await signin(x, 'freya', NEU);
   await bad(x, 'Benutzername oder Masterpasswort');
 
-  for (const s of sent) for (const w of [ADA, FREYA, NEU, 'von Ada', 'Bäckerei']) for (const v of [w, encodeURIComponent(w), Buffer.from(w).toString('hex'), Buffer.from(w).toString('base64')]) assert(!s.includes(v), `${w} ging hinaus`);
+  // Umziehen aus einem anderen Programm.
+  const old = await device();
+  await old.goto(at);
+  await signin(old, 'Ada', ADA);
+  await inside(old);
+  const bring = async (name, text) => {
+    await old.click('footer button:has-text("Konto")');
+    await old.click('button:has-text("anderen Programm")');
+    await old.setInputFiles('#export', { name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) });
+  };
+  await bring('zu.json', '{"encrypted":true,"passwordProtected":true,"data":"2.x"}');
+  await old.waitForSelector('#note:has-text("ist verschlüsselt")');
+  await bring('bitwarden.json', JSON.stringify({ encrypted: false, folders: [{ id: 'f', name: 'Läden' }], items: [
+    { type: 1, name: 'Mitgebracht', folderId: 'f', favorite: false, notes: null, fields: [{ name: 'Kundennummer', value: '77', type: 0 }], login: { uris: [{ match: null, uri: 'https://laden.example' }], username: 'ada', password: 'umgezogen', totp: null } },
+    { type: 2, name: 'Zettel', notes: 'Text', folderId: null, secureNote: { type: 0 } }] }));
+  await old.waitForSelector('text=Bitwarden: 2 Einträge');
+  await picture(old, 'import');
+  await old.click('form button:has-text("Importieren")');
+  await old.waitForSelector('#note:has-text("Importiert")');
+  await old.waitForFunction(() => document.querySelector('#state')?.textContent === 'Auf dem Server');
+  await old.click('nav button:has-text("Läden")');
+  await old.click('#lines button:has(b:text-is("Mitgebracht"))');
+  await old.waitForSelector('.field:has-text("77")');
+
+  for (const s of sent) for (const w of [ADA, FREYA, NEU, 'von Ada', 'Bäckerei', 'umgezogen', 'Mitgebracht']) for (const v of [w, encodeURIComponent(w), Buffer.from(w).toString('hex'), Buffer.from(w).toString('base64')]) assert(!s.includes(v), `${w} ging hinaus`);
   assert.deepEqual(errors, []);
   await browser.close();
   console.log('Konten: alles gut');

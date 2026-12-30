@@ -182,6 +182,8 @@ const DO = {
   all: () => JSON.parse(web.all()),
   one: ({ id }) => JSON.parse(web.one(id)),
   file: ({ id, name }) => web.file(id, name),
+  look: ({ data }) => JSON.parse(web.look(data)),
+  import: ({ data }) => web.take_in(data),
   save: ({ id, form }) => web.save(id, JSON.stringify(form)),
   delete: ({ id }) => web.delete(id),
   sync,

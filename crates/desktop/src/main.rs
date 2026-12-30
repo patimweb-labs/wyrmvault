@@ -41,7 +41,7 @@ use wyrmvault_core::{Error, Strength, Uuid, Vault, Zeroizing};
 static WIPING: wyrmvault_core::Wiping = wyrmvault_core::Wiping;
 const LOGO: &[u8] = include_bytes!("../assets/icon.png");
 /// Smallest and first size.
-const FULL: (Vec2, Vec2) = (vec2(360., 560.), vec2(1180., 760.));
+const FULL: (Vec2, Vec2) = (vec2(360., 480.), vec2(1180., 760.));
 
 pub type Waker = Arc<Mutex<Option<Context>>>;
 pub fn wake(w: &Waker) {
@@ -227,7 +227,7 @@ enum Page {
 }
 /// From threads that wait for a dialog.
 enum Found {
-    Import(Result<import::Batch, Error>),
+    Import(Result<wyrmvault_core::import::Batch, Error>),
     Attach(Uuid, Result<(String, Vec<u8>), Error>),
     Extract(Uuid, String, PathBuf),
     Vault(PathBuf),
@@ -752,13 +752,15 @@ impl App {
             Rect::from_min_max(pos2(cut.x, area.top()), area.max)
         };
         look().backdrop(ui.painter(), rest);
-        let inner = rest.shrink2(vec2(if narrow { 24. } else { 40. }, 24.));
+        let mut inner = rest.shrink2(vec2(if narrow { 24. } else { 40. }, 24.));
+        let spare = (inner.width() - 460.).max(0.);
+        inner = inner.shrink2(vec2(spare / 2., 0.));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             ScrollArea::vertical().show(ui, |ui| {
                 let width = ui.available_width();
                 ui.set_width(width);
                 if !narrow {
-                    ui.add_space((inner.height() * 0.1).max(0.));
+                    ui.add_space((inner.height() * 0.14).max(0.));
                 }
                 match self.page {
                     Page::Unlock => self.unlock(ui, width),

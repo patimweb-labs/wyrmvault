@@ -216,7 +216,7 @@ impl App {
             o.report = Some(health::Report::start(o.vault.clone()));
             self.dialog = Some(Dialog::Health);
         }
-        let import = btn(icons::ARCHIVE, "CSV importieren", Tone::Plain).width(width);
+        let import = btn(icons::ARCHIVE, "Importieren", Tone::Plain).width(width);
         if ui
             .add_enabled(
                 full && !o.saving && !o.vault.dirty() && o.edit.is_none() && self.finding.is_none(),
@@ -225,7 +225,8 @@ impl App {
             .clicked()
         {
             self.find(|| {
-                ask::ask(ask::What::Csv, documents(), "").map(|p| Found::Import(import::read(&p)))
+                ask::ask(ask::What::Import, documents(), "")
+                    .map(|p| Found::Import(import::read(&p)))
             })
         }
     }
